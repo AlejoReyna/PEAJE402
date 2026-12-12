@@ -58,3 +58,8 @@ def test_webhook_verify():
         webhooks.verify(SECRET, {**headers, "webhook-id": "msg_2"}, body)
     with pytest.raises(webhooks.WebhookError):
         webhooks.verify(SECRET, headers, body + b" ")
+
+
+def test_site_signature_vector():
+    # Mismo vector que wordpress-plugin/peaje-402/tests/GateTest.php::test_signature_vector_matches_python
+    assert keys.sign("ss_x", "1765500000", "POST", "/charge", b'{"a":1}') == "9c20c4cea5c721feb175a85a479120256d7bc004401ed29772f7cf6a476eedfe"

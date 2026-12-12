@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "peaje402"
+version = "0.1.0"
+description = "Cliente de Peaje 402: tu agente paga artículos en pesos con CoDi (bolsillo por sitio, topes y reintento automático)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = ["tomli>=2; python_version < '3.11'"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+peaje402 = "peaje402.cli:main"
+
+[tool.setuptools]
+packages = ["peaje402"]
