@@ -1,0 +1,194 @@
+from helpers import bearer, call, new_agent, register, signed, topup, webhook_call
+
+from peaje.pey import MockPey
+
+
+def charge(app, site, agent_key, post="101", price="5.00", **extra):
+    return signed(app, site, "POST", "/charge", {"account_key": agent_key, "post_id": post, "price": price,
+                                                 "title": "Artículo", **extra})
+
+
+def test_health(app):
+    assert call(app, "GET", "/health")[0] == 200
+
+
+def test_register_site_returns_secret_and_webhook_url(app):
+    site = register(app)
+    assert site["site_id"].startswith("site_") and site["site_secret"].startswith("ss_")
+    assert site["webhook_url"] == f"https://api.test/webhooks/pey/{site['site_id']}"
+
+
+def test_registration_token(app, service):
+    service.settings.registration_token = "abc"
+    status, _ = call(app, "POST", "/sites", {"name": "x", "url": "https://x", "pey_api_key": "k"})
+    assert status == 401
+    status, _ = call(app, "POST", "/sites", {"name": "x", "url": "https://x", "pey_api_key": "k"},
+                     {"X-Peaje-Registration-Token": "abc"})
+    assert status == 201
+
+
+def test_agent_full_flow(app):
+    site = register(app)
+    agent = new_agent(app)
+    key = agent["agent_key"]
+
+    # Sin bolsillo: el sitio debe responder 402
+    status, out = charge(app, site, key)
+    assert status == 200 and out == {"ok": False, "reason": "no_pocket", "balance": "0.00", "kind": "agent",
+                                     "pocket_topup": "50.00"}
+
+    req, view, tx = topup(app, site, agent)
+    assert MockPey.pushes[tx]["amount_cents"] == 5000 and MockPey.pushes[tx]["phone"] == "8112345678"
+    assert MockPey.pushes[tx]["api_key"] == "pey_test_key"  # la llave del dueño del sitio
+    assert view["status"] == "PAID" and view["balance"] == "50.00"
+
+    status, out = charge(app, site, key)
+    assert out["ok"] and out["charged"] == "5.00" and out["balance"] == "45.00"
+
+    # Releer es gratis
+    status, out = charge(app, site, key)
+    assert out["ok"] and out["charged"] == "0.00" and out["already_paid"] and out["balance"] == "45.00"
+
+    status, me = call(app, "GET", "/agents/me", headers=bearer(agent))
+    assert me["pockets"][0]["balance"] == "45.00" and me["today_spent"] == "5.00" and me["phone"].endswith("5678")
+
+    status, stats = signed(app, site, "GET", "/sites/me/stats")
+    assert stats["agents"] == {"total": "5.00", "charges": 1}
+    assert stats["topups"] == {"total": "50.00", "count": 1}
+    assert [m["type"] for m in stats["recent"]] == ["charge", "topup"] or len(stats["recent"]) == 2
+
+
+def test_pending_push_does_not_credit(app):
+    site, agent = register(app), new_agent(app)
+    req, view, _ = topup(app, site, agent, approve=False)
+    assert view["status"] == "PENDING"
+    assert charge(app, site, agent["agent_key"])[1]["reason"] == "no_pocket"
+
+
+def test_pockets_are_per_site(app):
+    a, b = register(app, name="A"), register(app, name="B")
+    agent = new_agent(app)
+    topup(app, a, agent)
+    assert charge(app, a, agent["agent_key"])[1]["ok"]
+    assert charge(app, b, agent["agent_key"])[1]["reason"] == "no_pocket"
+
+
+def test_insufficient_and_limits(app):
+    site = register(app)
+    agent = new_agent(app, pocket="12", max_article="10", daily_cap="15")
+    topup(app, site, agent)
+    key = agent["agent_key"]
+    assert charge(app, site, key, post="1", price="11")[1]["reason"] == "over_max_article"
+    assert charge(app, site, key, post="1", price="8")[1]["charged"] == "8.00"
+    assert charge(app, site, key, post="2", price="8")[1]["reason"] == "insufficient_pocket"
+    # recarga otra vez: el tope diario (15) frena el segundo cobro de 8
+    topup(app, site, agent)
+    assert charge(app, site, key, post="2", price="8")[1]["reason"] == "daily_cap"
+    assert charge(app, site, key, post="2", price="7")[1]["charged"] == "7.00"
+    assert charge(app, site, key, post="3", price="5", max_price="4")[1]["reason"] == "over_max_price"
+
+
+def test_bad_signature_rejected(app):
+    site = register(app)
+    forged = dict(site, site_secret="ss_wrong")
+    status, out = signed(app, forged, "POST", "/charge", {"account_key": "x", "post_id": "1", "price": "5"})
+    assert status == 401 and out["error"] == "bad_signature"
+
+
+def test_webhook_credits_once(app):
+    site, agent = register(app), new_agent(app)
+    req, view, tx = topup(app, site, agent, approve=False)
+    event = {"type": "codi.pn.payment_received", "transactionId": tx, "amount": 50, "datePaid": 1765500000}
+    status, out = webhook_call(app, site, event)
+    assert status == 200 and out["credited"] is True
+    status, out = webhook_call(app, site, event)
+    assert out["credited"] is False
+    status, view = call(app, "GET", f"/agents/request/{req['request_id']}", headers=bearer(agent))
+    assert view["status"] == "PAID" and view["balance"] == "50.00"
+
+
+def test_webhook_rejects_bad_signature_and_mismatch(app):
+    site, agent = register(app), new_agent(app)
+    _, _, tx = topup(app, site, agent, approve=False)
+    event = {"type": "codi.pn.payment_received", "transactionId": tx, "amount": 50}
+    assert webhook_call(app, site, event, secret="whsec_" + "QUJD" * 8)[0] == 401
+    status, out = webhook_call(app, site, dict(event, amount=1))
+    assert out["credited"] is False
+    assert charge(app, site, agent["agent_key"])[1]["reason"] == "no_pocket"
+
+
+def test_webhook_from_other_site_ignored(app):
+    a, b = register(app, name="A"), register(app, name="B")
+    agent = new_agent(app)
+    _, _, tx = topup(app, a, agent, approve=False)
+    status, out = webhook_call(app, b, {"type": "codi.pn.payment_received", "transactionId": tx, "amount": 50})
+    assert out.get("ignored") is True
+
+
+def test_webhook_without_secret(app):
+    site = register(app, webhook_secret="")
+    status, out = webhook_call(app, site, {"type": "codi.pn.payment_received"})
+    assert status == 401 and out["error"] == "webhook_not_configured"
+
+
+def test_push_rate_limit(app):
+    site, agent = register(app), new_agent(app)
+    for _ in range(3):
+        assert call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(agent))[0] == 202
+    status, out = call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(agent))
+    assert status == 429 and out["error"] == "too_many_pushes"
+
+
+def test_demo_cent_mode(app, service):
+    service.settings.demo_cent_mode = True
+    site, agent = register(app), new_agent(app)
+    _, view, tx = topup(app, site, agent)
+    assert MockPey.pushes[tx]["amount_cents"] == 1
+    assert view["balance"] == "50.00" and view["charged"] == "0.01"
+    _, stats = signed(app, site, "GET", "/sites/me/stats")
+    assert stats["topups"]["total"] == "0.01"  # lo que de verdad entró a la CLABE
+
+
+def test_reader_flow(app):
+    site = register(app)
+    status, req = signed(app, site, "POST", "/readers/request", {"phone": "+52 81 1234 5678", "amount": "50"})
+    assert status == 202
+    tx = next(iter(MockPey.pushes))
+    MockPey.approve(tx)
+    status, view = signed(app, site, "GET", f"/readers/request/{req['request_id']}")
+    key = view["reader_key"]
+    assert key.startswith("pk_reader_")
+    # la llave se entrega una sola vez
+    assert "reader_key" not in signed(app, site, "GET", f"/readers/request/{req['request_id']}")[1]
+    assert signed(app, site, "POST", "/unlocked", {"account_key": key, "post_id": "7"})[1]["unlocked"] is False
+    assert charge(app, site, key, post="7")[1]["charged"] == "5.00"
+    assert signed(app, site, "POST", "/unlocked", {"account_key": key, "post_id": "7"})[1] == {"unlocked": True,
+                                                                                               "balance": "45.00"}
+    _, stats = signed(app, site, "GET", "/sites/me/stats")
+    assert stats["readers"] == {"total": "5.00", "charges": 1}
+
+
+def test_reader_request_of_other_site_hidden(app):
+    a, b = register(app, name="A"), register(app, name="B")
+    _, req = signed(app, a, "POST", "/readers/request", {"phone": "8112345678"})
+    assert signed(app, b, "GET", f"/readers/request/{req['request_id']}")[0] == 404
+
+
+def test_agent_cannot_read_other_agent_request(app):
+    site = register(app)
+    a1, a2 = new_agent(app), new_agent(app)
+    req, _, _ = topup(app, site, a1, approve=False)
+    assert call(app, "GET", f"/agents/request/{req['request_id']}", headers=bearer(a2))[0] == 404
+
+
+def test_update_site_secrets(app, service):
+    site = register(app, webhook_secret="")
+    status, out = signed(app, site, "POST", "/sites/me", {"webhook_secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"})
+    assert out["webhook_configured"] is True
+
+
+def test_validation(app):
+    assert call(app, "POST", "/agents", {"phone": "123"})[0] == 400
+    assert call(app, "POST", "/agents", raw=b"nope")[0] == 400
+    assert call(app, "GET", "/agents/me", headers={"Authorization": "Bearer pk_agent_nope_nope_nope_nope"})[0] == 401
+    assert call(app, "GET", "/nada")[0] == 404

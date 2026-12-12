@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+cdk.out/
+.venv/
+node_modules/
+vendor/
+dist/
+*.egg-info/
+.phpunit.result.cache
+.env
