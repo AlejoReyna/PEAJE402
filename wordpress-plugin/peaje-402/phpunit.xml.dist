@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <phpunit bootstrap="tests/bootstrap.php" colors="true">
-  <testsuites><testsuite name="peaje402"><directory>tests</directory></testsuite></testsuites>
+  <testsuites>
+    <testsuite name="peaje402">
+      <file>tests/DetectorTest.php</file>
+      <file>tests/X402Test.php</file>
+      <file>tests/MarkdownTest.php</file>
+      <file>tests/GateTest.php</file>
+    </testsuite>
+  </testsuites>
 </phpunit>
