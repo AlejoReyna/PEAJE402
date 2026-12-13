@@ -33,7 +33,9 @@ from peaje.pey import MockPey  # noqa: E402
 from peaje.service import Service, Settings  # noqa: E402
 from peaje.store import Store  # noqa: E402
 
-LOCK = threading.Lock()
+# Solo serializa el reinicio de la tabla de demo. Las peticiones normales NO usan candado: la
+# exclusión (una recarga activa por cuenta+sitio, abonos idempotentes) la garantiza DynamoDB.
+RESET_LOCK = threading.Lock()
 
 
 def _ensure_table(client, table_name: str) -> None:
@@ -128,8 +130,7 @@ def handler_for(app: App, *, enable_dev_pey: bool = True, sim_control_token: str
                 return self._handle_dev_pey(path)
             if sim_control_token and path.startswith("/_sim/"):
                 return self._handle_sim_control(path, headers, raw)
-            with LOCK:
-                out = app.dispatch(self.command, path, headers, raw)
+            out = app.dispatch(self.command, path, headers, raw)
             self._send(out["statusCode"], out["body"], out["headers"])
 
         def _handle_sim_control(self, path: str, headers: dict, raw: bytes):
@@ -140,7 +141,7 @@ def handler_for(app: App, *, enable_dev_pey: bool = True, sim_control_token: str
             if path == "/_sim/reset" and self.command == "POST":
                 MockPey.reset()
                 if reset_fn:
-                    with LOCK:
+                    with RESET_LOCK:
                         reset_fn()
                 return self._send(200, '{"ok":true}')
             m = re.match(r"^/_sim/request/(req_[0-9a-f]{28})/(approve-webhook|approve-poll|reject|expire)$", path)
@@ -153,21 +154,18 @@ def handler_for(app: App, *, enable_dev_pey: bool = True, sim_control_token: str
                 site_id = (push.get("metadata") or {}).get("peaje_site_id", "")
                 if action == "approve-webhook":
                     MockPey.approve(tx)
-                    with LOCK:
-                        out = deliver_signed_webhook(app, site_id, tx)
+                    out = deliver_signed_webhook(app, site_id, tx)
                     return self._send(out["statusCode"], out["body"], out["headers"])
                 if action == "approve-poll":
                     MockPey.approve(tx)
                     return self._send(200, json.dumps({"ok": True, "mode": "poll_only", "tx_ref": tx[:6] + "…" + tx[-4:]}))
                 if action == "reject":
                     MockPey.reject(tx)
-                    with LOCK:
-                        out = deliver_signed_webhook(app, site_id, tx, event_type="codi.pn.payment_rejected")
+                    out = deliver_signed_webhook(app, site_id, tx, event_type="codi.pn.payment_rejected")
                     return self._send(out["statusCode"], out["body"], out["headers"])
                 if action == "expire":
                     MockPey.expire(tx)
-                    with LOCK:
-                        out = deliver_signed_webhook(app, site_id, tx, event_type="codi.pn.payment_expired")
+                    out = deliver_signed_webhook(app, site_id, tx, event_type="codi.pn.payment_expired")
                     return self._send(out["statusCode"], out["body"], out["headers"])
             return self._send(404, '{"error":"not_found"}')
 
@@ -196,8 +194,7 @@ def handler_for(app: App, *, enable_dev_pey: bool = True, sim_control_token: str
                     MockPey.approve(tx)
                     push = MockPey.pushes[tx]
                     site_id = (push.get("metadata") or {}).get("peaje_site_id", "")
-                    with LOCK:
-                        out = deliver_signed_webhook(app, site_id, tx)
+                    out = deliver_signed_webhook(app, site_id, tx)
                     return self._send(out["statusCode"], out["body"], out["headers"])
             return self._send(404, '{"error":"not_found"}')
 

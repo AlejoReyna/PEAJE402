@@ -120,4 +120,53 @@ class GateTest extends TestCase {
 		$this->assertSame( '9c20c4cea5c721feb175a85a479120256d7bc004401ed29772f7cf6a476eedfe',
 			Peaje402_Backend::signature( 'ss_x', '1765500000', 'post', '/charge', '{"a":1}' ) );
 	}
+
+	public function test_content_failure_never_charges() {
+		$g = $this->gate();
+		$post = $this->post();
+		$post['markdown'] = function () {
+			throw new RuntimeException( 'plantilla rota' );
+		};
+		$r = $g->handle( array( 'authorization' => 'Bearer ' . self::KEY ), $post );
+		$this->assertSame( 503, $r['status'] );
+		$this->assertSame( 'content_unavailable', json_decode( $r['body'], true )['error'] );
+		$this->assertSame( '0.00', json_decode( $r['body'], true )['charged'] );
+		$this->assertEmpty( $this->transport->calls, 'no debe cobrar si el contenido no está listo' );
+	}
+
+	public function test_empty_content_never_charges() {
+		$g = $this->gate();
+		$post = $this->post();
+		$post['markdown'] = function () {
+			return "  \n";
+		};
+		$r = $g->handle( array( 'authorization' => 'Bearer ' . self::KEY ), $post );
+		$this->assertSame( 503, $r['status'] );
+		$this->assertEmpty( $this->transport->calls );
+	}
+
+	public function test_content_is_prepared_before_charge_and_versioned() {
+		$g = $this->gate();
+		$order = array();
+		$post = $this->post();
+		$transport = $this->transport;
+		$post['markdown'] = function () use ( &$order, $transport ) {
+			$order[] = 'markdown:' . count( $transport->calls );
+			return "Texto completo.\n";
+		};
+		$this->transport->responses[] = array( 200, array( 'ok' => true, 'charged' => '5.00', 'balance' => '5.00' ) );
+		$r = $g->handle( array( 'authorization' => 'Bearer ' . self::KEY ), $post );
+		$this->assertSame( array( 'markdown:0' ), $order, 'el Markdown se genera antes de llamar a /charge' );
+		$this->assertSame( 200, $r['status'] );
+		$this->assertMatchesRegularExpression( '/^sha256:[0-9a-f]{16}$/', $r['headers']['X-Peaje-Content-Version'] );
+		$this->assertStringContainsString( 'private', $r['headers']['Cache-Control'] );
+	}
+
+	public function test_backend_failure_after_prepare_returns_retryable_error() {
+		$g = $this->gate();
+		$this->transport->responses[] = array( 0, null );
+		$r = $g->handle( array( 'authorization' => 'Bearer ' . self::KEY ), $this->post() );
+		$this->assertSame( 503, $r['status'] );
+		$this->assertSame( 'payment_backend_unavailable', json_decode( $r['body'], true )['error'] );
+	}
 }

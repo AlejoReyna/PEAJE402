@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from typing import Callable
 
 from .service import ApiError, Service, Settings
@@ -14,6 +15,8 @@ log = logging.getLogger("peaje402")
 log.setLevel(logging.INFO)
 
 Route = tuple[str, re.Pattern, Callable]
+_CORR = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+_ROUTE_SAFE = re.compile(r"(req|grt|site)_[0-9a-f]{28}")
 
 
 def _json(status: int, body: dict, headers: dict | None = None) -> dict:
@@ -65,9 +68,16 @@ class App:
         if not self.s.settings.public_url and domain:
             # Sin dominio propio, la URL pública es la de API Gateway.
             self.s.settings.public_url = f"https://{domain}"
-        return self.dispatch(method, path, headers, raw_bytes)
+        corr = str(event.get("requestContext", {}).get("requestId") or "").replace("=", "")
+        return self.dispatch(method, path, headers, raw_bytes, corr)
 
-    def dispatch(self, method: str, path: str, headers: dict, raw: bytes) -> dict:
+    def dispatch(self, method: str, path: str, headers: dict, raw: bytes, correlation_id: str = "") -> dict:
+        corr = correlation_id if _CORR.match(correlation_id or "") else "c_" + secrets.token_hex(8)
+        out = self._dispatch(method, path, headers, raw, corr)
+        out.setdefault("headers", {})["x-peaje-correlation-id"] = corr
+        return out
+
+    def _dispatch(self, method: str, path: str, headers: dict, raw: bytes, corr: str) -> dict:
         if method == "OPTIONS":
             return {"statusCode": 204, "headers": {}, "body": ""}
         for m, pattern, fn in self.routes:
@@ -76,10 +86,12 @@ class App:
                 try:
                     return fn(headers=headers, raw=raw, path=path, method=method, **match.groupdict())
                 except ApiError as exc:
-                    return _json(exc.status, {"error": exc.code, "message": exc.message})
-                except Exception:  # pragma: no cover - log y 500 sin detalles
-                    log.exception("error no manejado en %s %s", method, path)
-                    return _json(500, {"error": "internal", "message": "error interno"})
+                    return _json(exc.status, {"error": exc.code, "message": exc.message, "correlation_id": corr})
+                except Exception as exc:  # pragma: no cover - log sin cuerpo ni cabeceras, 500 sin detalles
+                    # Nunca registramos cuerpos ni cabeceras: pueden traer llaves, celulares o firmas.
+                    log.error("error no manejado corr=%s ruta=%s %s tipo=%s", corr, method,
+                              _ROUTE_SAFE.sub("…", path), type(exc).__name__)
+                    return _json(500, {"error": "internal", "message": "error interno", "correlation_id": corr})
         return _json(404, {"error": "not_found", "message": "ruta desconocida"})
 
     @staticmethod

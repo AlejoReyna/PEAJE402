@@ -1008,6 +1008,9 @@ class Service:
             if not account:
                 return None, None, None, "bad_key"
             return account, "agent", int(grant["max_price"]), None
+        if kind == "agent" and not self.settings.is_simulation:
+            # En producción la llave maestra del agente nunca debe llegar a un blog: solo pases pk_grant_.
+            return None, None, None, "master_key_not_allowed"
         account = self.store.get_account(keys.key_hash(key))
         if not account:
             return None, None, None, "bad_key"
