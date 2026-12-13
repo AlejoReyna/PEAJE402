@@ -4,84 +4,90 @@
 
 ## 1. Descripción del proyecto (≤ 500 palabras)
 
-**Peaje 402** es un plugin de WordPress con backend serverless en AWS (CDK, API Gateway HTTP, Lambda en Python 3.12, DynamoDB y KMS) que permite a medios y creadores mexicanos cobrar en pesos mexicanos mediante CoDi (vía pey) a los agentes de inteligencia artificial compatibles que leen sus artículos, mientras las personas siguen leyendo gratis en el navegador.
+**Peaje 402** es un plugin de WordPress con backend serverless en AWS que permite a medios y creadores mexicanos cobrar en pesos, con CoDi a través de pey, a los agentes de IA compatibles que leen sus artículos. Las personas siguen leyendo gratis.
 
-Cuando una persona abre un artículo de WordPress, recibe el HTML completo sin cargo, sin inicio de sesión y sin notificaciones bancarias. Cuando un agente de IA compatible solicita el mismo artículo en formato estructurado (`Accept: text/markdown` o `application/json`), el plugin responde `HTTP 402 Payment Required` usando el esquema propio `codi-prepaid` (inspirado en x402) junto con el encabezado `crawler-price`, anunciando el precio exacto del artículo y el sitio receptor.
+Cuando una persona abre un artículo, WordPress le entrega el HTML completo sin registro ni muro de pago. Cuando un agente compatible pide el mismo artículo en formato estructurado (`Accept: text/markdown` o `application/json`), el plugin responde `HTTP 402 Payment Required` con el precio en `crawler-price` y un esquema propio llamado `codi-prepaid`.
 
-El dueño del agente fija sus propios límites (tope por artículo, máximo por recarga, saldo acumulado máximo y tope diario) y recarga un bolsillo prepagado exclusivo para ese sitio mediante un único push CoDi vía pey, que deposita directamente en la CLABE del editor usando la llave de pey de ese blog. No existe custodia compartida entre editores: cada sitio tiene su propio bolsillo y su propia llave cifrada con KMS.
+El dueño del agente fija sus topes: precio máximo por artículo, recarga, saldo máximo y gasto diario. Sin saldo en ese sitio, el backend manda **una sola** solicitud CoDi de $10 al celular del dueño. El dinero llega directo a la cuenta del editor, con la llave de pey de ese blog, cifrada con KMS. Cada sitio tiene su propio bolsillo: no hay una bolsa compartida entre editores.
 
-Una vez confirmado el abono —ya sea por webhook firmado con Standard Webhooks o mediante consulta de respaldo a `GET /transaction/{id}`— el agente solicita un pase efímero y revocable (`pk_grant_`) vinculado al sitio, artículo y tope, sin enviar jamás su llave maestra a blogs externos. Cada lectura se descuenta de forma atómica con `TransactWriteItems` en DynamoDB, las relecturas del mismo artículo cuestan `$0.00` incluso con saldo cero, y cualquier artículo que exceda el tope configurado se rechaza antes de recargar o gastar.
+Cuando pey confirma el pago (webhook firmado, verificado otra vez contra pey), el agente recibe un pase de un solo uso ligado a sitio, artículo y tope. Su llave maestra nunca viaja al blog. El plugin prepara el contenido, el backend cobra con una transacción atómica de DynamoDB y solo entonces se entrega el Markdown. Releer es gratis; un artículo más caro que el tope se rechaza sin gastar.
+
+Esta versión se concentra en que el dinero sea correcto:
+
+- Reserva atómica: 24 pedidos simultáneos producen 1 push, no 24.
+- Máquina de estados explícita: un push ambiguo nunca se repite solo; un pago tardío verificado se abona una vez; un pago que no cabe en el saldo máximo queda como obligación pendiente en vez de perderse.
+- El panel del editor separa CoDi recibido, consumido, disponible y pendiente. Nunca presenta $20 como ingreso cuando llegaron $10.
 
 El entregable incluye:
-- Plugin de WordPress instalable por ZIP (`dist/peaje-402.zip`) con asistente de 3 pasos, panel del editor, diagnóstico de conexión sin secretos, precios por artículo y cabeceras anti-caché (`Vary` y `Cache-Control: no-store`).
-- Backend en AWS CDK + Lambda Python + API Gateway + DynamoDB + KMS con validación estricta de importes en centavos enteros, intención previa al push, conciliación de pagos tardíos y protección contra cobros o abonos duplicados.
-- Cliente Python, CLI `peaje402` y servidor MCP real (`peaje_fetch` y `peaje_saldo`), además de una demostración interactiva (`/demo`) sobre un medio local ficticio de Monterrey (*Crónica Regia*) donde el jurado puede comprobar las tres perspectivas sincronizadas (lector, agente y editor) sin instalar nada.
+
+- **Plugin** instalable por ZIP con puesta en marcha verificable, panel del editor (lecturas, relecturas, artículos más leídos, movimientos, comparación por periodo, cola de revisión), precio global, por artículo o gratis, vista previa agente/persona, bloque de Gutenberg para marcar el corte, acciones masivas y documento de descubrimiento (`/.well-known/peaje402.json`).
+- **Backend** con CDK: el piloto productivo (API Gateway, Lambda Python 3.12, DynamoDB, KMS, SSM, sin rutas de simulación) y una demo pública con HTTPS en CloudFront.
+- **Cliente** Python, CLI `peaje402` y servidor MCP (`peaje_precio`, `peaje_fetch`, `peaje_saldo`). Puede consultar el precio sin pagar y explica en qué gastó.
+- **Demo** `/demo` sobre *Crónica Regia*, un medio ficticio de Monterrey: una caseta de peaje animada que reacciona a los eventos reales del backend, tres perspectivas (lector, agente, editor), prueba de contenido con huella del artículo, recibo descargable y experimentos.
+
+Sobre x402: Peaje 402 usa HTTP 402 y se inspira en x402, pero su esquema es propio, liquida con CoDi en pesos y no usa blockchain. Solo cobra a agentes que aceptan pagar; la detección es heurística y cooperativa.
 
 ---
 
 ## 2. Guía de prueba para el jurado (≤ 1,000 palabras)
 
-### Qué vas a comprobar en menos de 60 segundos
+### Qué vas a comprobar
 
-Verás cómo un mismo artículo en un WordPress real es gratuito para una persona y cuesta `$5.00 MXN` para un agente de IA compatible con presupuesto controlado por su dueño. En este entorno local la aprobación bancaria está claramente marcada como **«Simulación · sin movimiento de dinero»** (el camino técnico para el cobro productivo real con pey está en `docs/PILOTO.md`).
+Un mismo artículo de un WordPress real es gratis para una persona y cuesta $5 MXN para un agente de IA con presupuesto controlado por su dueño. La demo siempre muestra **«Simulación · sin movimiento de dinero»**: la aprobación bancaria es simulada. El camino para el cobro real está en `docs/PILOTO.md`.
 
-### Paso 1 · Abrir la demostración (sin login ni terminal)
+### Paso 1 · Abrir la demo
 
-1. Abre `http://127.0.0.1:8400/demo` (si aún no está corriendo localmente, ejecuta `make demo` desde la raíz del repositorio).
-2. Arriba verás siempre el indicador **«Simulación · sin movimiento de dinero»**, el presupuesto (`$10.00`), el tope por artículo (`$5.00`), los precios de los tres artículos ficticios de *Crónica Regia* (`$5 / $5 / $8`) y el saldo actual (`$0.00`).
-3. Opcional: pulsa **«Leer artículo como persona (gratis)»** para abrir el Artículo A en el WordPress real (`http://127.0.0.1:8401`). Comprobarás que el texto completo carga en HTML sin login, sin tarjeta ni push CoDi.
+1. Abre la URL de la demo pública que aparece en la entrega (`https://<dominio>/demo`) o, en tu computadora, ejecuta `make demo` y abre `http://127.0.0.1:8400/demo`.
+2. Arriba verás «PEAJE 402 · Las personas leen gratis. Los agentes de IA pagan en pesos con CoDi.», la caseta con dos carriles y el presupuesto: $10 de recarga, tope de $5 por artículo, artículos de $5, $5 y $8.
+3. Opcional: **«Leer artículo como persona (gratis)»** abre el artículo A en WordPress. Carga completo, sin registro y sin CoDi.
 
-### Paso 2 · Dar presupuesto al agente y observar el HTTP 402
+### Paso 2 · Dar $10 al agente
 
-1. Pulsa **«Dale $10 al agente»**.
-2. El sistema ejecuta peticiones reales contra el WordPress instalado con `dist/peaje-402.zip`:
-   - Verifica la vista humana gratuita (`HTTP 200`, `$0.00`).
-   - Pide el Artículo A como agente compatible y recibe **`HTTP 402 Payment Required`** (`crawler-price: 5.00`, esquema `codi-prepaid`).
-   - Crea una solicitud de recarga CoDi simulada de `$10.00 MXN` (el saldo sigue en `$0.00` hasta aprobar).
-3. Puedes recargar la página del navegador en este punto: la sesión aislada conserva la solicitud pendiente sin generar un segundo push.
+1. Pulsa **«Dale $10 a un agente»**.
+2. Mira la caseta: el auto «AGENTE IA» llega, WordPress le responde 402 y el celular muestra la solicitud CoDi de $10. Cada escena corresponde a un evento real del backend, no a un temporizador.
+3. Puedes recargar la página: la solicitud sigue pendiente y no se manda otra.
 
-### Paso 3 · Aprobar CoDi simulado y revisar la comparación
+### Paso 3 · Aprobar y ver el resultado
 
-1. Pulsa **«Aprobar CoDi simulado»** (envía un webhook firmado Standard Webhooks a través del verificador normal del backend).
-2. Sin temporizadores falsos, el cliente real del agente ejecuta el encargo (*«Compara dos planes de fin de semana en Monterrey... no pagues más de $5 por fuente»*):
-   - **Artículo A ($5.00):** emitido pase revocable `pk_grant_`, cobro atómico en DynamoDB, entrega en Markdown. Saldo: `$5.00`.
-   - **Relectura de A ($0.00):** mismo contenido sin cargo y sin nuevo push. Saldo: `$5.00`.
-   - **Artículo C ($8.00):** rechazado por el tope de `$5.00` antes de recargar o gastar. Saldo: `$5.00`.
-   - **Artículo B ($5.00):** segundo consumo desde el mismo bolsillo, sin una segunda autorización bancaria. Saldo: `$0.00`.
-3. En la pestaña **Agente** verás la comparación extraída de forma determinista del Markdown real (precios de boletos, cuál empieza antes, enlaces a las dos fuentes, fuente omitida y relectura gratuita), más el botón **«Descargar recibo (JSON)»**.
+1. Pulsa **«Aprobar CoDi simulado»** (manda un webhook firmado al verificador normal del backend).
+2. El cliente real del agente cumple el encargo «Compara dos planes de fin de semana en Monterrey… no pagues más de $5 por fuente»:
+   - **Artículo A ($5):** pase de un solo uso, cobro atómico, Markdown. Saldo $5.
+   - **Relectura de A:** gratis, sin otro CoDi. Saldo $5.
+   - **Artículo C ($8):** rechazado por el tope de $5, sin gastar.
+   - **Artículo B ($5):** cobrado del mismo saldo, sin otra aprobación. Saldo $0.
+3. La barrera sube y el letrero muestra lo que llegó al editor. En la pestaña **Agente** está la comparación, la **prueba de contenido** de cada fuente (fragmento, URL, id del artículo y versión) y **«Descargar recibo (JSON)»**.
 
-### Paso 4 · Revisar las perspectivas Lector, Editor y Evidencia técnica
+### Paso 4 · Lector, Editor y evidencia
 
-1. Cambia a la pestaña **Lector** (puedes usar ratón o flechas de teclado) para abrir cualquiera de los tres artículos gratis en WordPress.
-2. Cambia a la pestaña **Editor**: verás las cifras acotadas exclusivamente a tu sesión — **1 recarga CoDi de `$10.00` (ingreso bancario)**, **`$10.00` consumidos** (`2 lecturas cobradas · 1 relectura gratis`) y **`$0.00` saldo pendiente de consumo** (nunca se suman `$10 + $10 = $20`). En entorno local también puedes abrir el panel real de WordPress (`wp-admin`).
-3. Despliega **«Ver evidencia técnica»** para inspeccionar los códigos HTTP (`200`, `402`, `202`, `201`, `200`) y las referencias abreviadas reales de esa sesión, sin secretos.
+1. Pestaña **Lector**: los tres artículos, gratis.
+2. Pestaña **Editor**: **CoDi recibido $10**, **consumido por agentes $10**, **saldo disponible $0**, 2 lecturas cobradas y 1 relectura. Nunca $20.
+3. **«Ver evidencia técnica»**: códigos HTTP y referencias de esa sesión, sin secretos.
 
-### Pruebas extra opcionales (en la misma pantalla)
+### Experimentos (misma pantalla)
 
-- **Recuperación sin webhook:** pulsa «Volver a empezar» → «Dale $10 al agente» → **«Recuperar recarga sin webhook»** para comprobar la conciliación por respaldo (`GET /transaction/{id}`).
-- **Rechazo y reintento:** pulsa «Rechazar CoDi» y luego «Volver a intentar».
-- **Presupuesto corto ($5 / tope diario $5):** despliega **«Prueba otro presupuesto»**, elige **«Presupuesto corto ($5 · tope diario $5)»**, aplica y repite el recorrido. Comprobarás que el agente compra una sola fuente, no dispara un segundo push y explica qué dato quedó pendiente sin inventarlo.
+- **Recuperar recarga sin webhook:** «Volver a empezar» → «Dale $10 a un agente» → «Recuperar recarga sin webhook». El backend consulta a pey directamente.
+- **Rechazo:** «Rechazar CoDi» y luego «Volver a intentar».
+- **Presupuesto corto ($5, tope diario $5):** en «Prueba otro presupuesto». El agente compra una fuente y dice qué dato quedó pendiente sin inventarlo.
+- **Agente sin permiso:** «Probar un agente con pase inventado». Recibe 402, no paga y no obtiene contenido.
+- **Calculadora** en «Ver cómo funciona»: proyección hipotética de ingresos, marcada como tal.
+
+### Para revisar el código
+
+- `make demo` levanta todo en Docker; `make verify` corre PHPUnit, CDK synth, preflight y las pruebas.
+- Descubrimiento: `curl https://<dominio>/.well-known/peaje402.json`.
+- Cliente: `pip install -e ./agent`, luego `peaje402 precio <url>` (consulta sin pagar) y `peaje402 get <url> --max-price 5`.
 
 ---
 
-## 3. Guion de video (< 3 minutos · ~2:35)
+## 3. Guion de video
 
-> **Nota sobre evidencia bancaria:** la versión local usa simulación etiquetada. Antes de entregar el video final, sustituye los bloques 0:30–1:30 con la grabación del cobro CoDi productivo autorizado (descrito en `docs/PILOTO.md`). Nunca presentes la simulación como cumplimiento de la prueba bancaria real.
-
-| Tiempo | En pantalla | Voz en off |
-|---|---|---|
-| **0:00 – 0:15** | Pantalla dividida: navegador humano abriendo el Artículo A en WordPress real vs. vista del agente en `/demo`. | **«Este artículo es gratis para mí. Mi agente tiene diez pesos para investigar. Vamos a ver cuánto gasta.»** |
-| **0:15 – 0:35** | Persona hace scroll por el artículo completo gratis (`HTTP 200`, `$0`). Al lado, el agente pide el mismo enlace y recibe `HTTP 402 · $5.00 MXN` (`codi-prepaid`). | «Para cualquier persona el blog sigue abierto y gratuito. Pero cuando un agente compatible pide el artículo en Markdown, el plugin de WordPress responde HTTP 402 con el precio y el sitio del editor.» |
-| **0:35 – 1:05** | Solicitud CoDi de `$10.00 MXN` → **[ESPACIO PARA EVIDENCIA PRODUCTIVA AUTORIZADA: push CoDi real en celular y aprobación bancaria / en ensayo local: botón «Aprobar CoDi simulado» con webhook firmado]** → abono confirmado de `$10.00`. | «El dueño del agente autoriza una sola recarga CoDi de diez pesos vía pey hacia la CLABE del editor. En cuanto llega el webhook firmado —o la consulta de respaldo— el bolsillo queda en diez pesos.» |
-| **1:05 – 1:45** | Flujo en vivo: Artículo A (`-$5`, saldo `$5`), relectura de A (`$0`), intento de Artículo C de `$8` (rechazado por tope `$5`), lectura de Artículo B (`-$5`, saldo `$0`, sin segundo push) y comparación generada desde el Markdown. | «Con un pase revocable por sitio y artículo, el agente compra el primer plan por cinco pesos, relee gratis si lo necesita, rechaza una guía de ocho pesos porque pasa su tope y compra la segunda fuente sin pedir otro push. Con el texto real responde cuánto cuesta cada plan y cuál empieza antes.» |
-| **1:45 – 2:15** | Panel real de WordPress (`Peaje 402 · Panel del editor`) y pestaña Editor: 1 recarga `$10.00`, 2 lecturas cobradas `$10.00`, 1 relectura gratis, saldo pendiente `$0.00` + Diagnóstico sin secretos. | «En WordPress el editor ve exactamente el ingreso bancario de diez pesos, dos lecturas cobradas, una relectura gratuita y saldo pendiente en cero, sin duplicar cifras ni guardar llaves de pey en WordPress.» |
-| **2:15 – 2:35** | Diagrama breve: Plugin WordPress ZIP → API Gateway + Lambda Python + DynamoDB + KMS (AWS CDK) → pey CoDi + cliente CLI/MCP. | «Todo corre con AWS CDK, Lambda en Python, API Gateway, DynamoDB y un ZIP limpio de WordPress listo para instalar. Lectura gratis para personas, presupuesto controlado en pesos para agentes con CoDi.» |
+Ver `docs/VIDEO.md` (≈ 2:30, con las escenas que necesitan una operación bancaria real marcadas).
 
 ---
 
 ## 4. Declaración de componentes previos y licencias (sección 9 de las reglas)
 
-Todo el código fuente de este repositorio (`backend/`, `wordpress-plugin/`, `agent/`, `demo/`, `e2e/`, `scripts/`) fue escrito específicamente para este proyecto durante el Hackatón México 2026. No se copió código ni se compartieron credenciales, recursos ni repositorios con Clabe402, Tarjetitas ni Monetta.
+Todo el código fuente de este repositorio (`backend/`, `wordpress-plugin/`, `agent/`, `demo/`, `deploy/`, `e2e/`, `scripts/`) fue escrito para este proyecto durante el Hackatón México 2026. La base es una versión anterior del mismo proyecto (rama `gemini-neon-peaje402`, hecha con ayuda de Gemini) y la ilustración de la caseta se adaptó de una demo visual anterior del mismo proyecto; la versión final se desarrolló con Claude Opus 5.5. No se copió código ni se compartieron credenciales, recursos ni repositorios con Clabe402, Tarjetitas ni Monetta.
 
 ### Conocimiento y especificaciones previas declaradas
 - **Patrón de integración con pey:** la estructura de endpoints (`POST /codi/pn`, `GET /transaction/{id}`) y webhooks Standard Webhooks (`codi.pn.payment_received`) se consultó directamente de la documentación pública de pey (`https://docs.pey.mx/openapi.json`) y del conocimiento previo del autor trabajando con pey en Clabe402 (reimplementado íntegramente en Python y PHP).
@@ -95,7 +101,7 @@ Todo el código fuente de este repositorio (`backend/`, `wordpress-plugin/`, `ag
 | Cliente Python / CLI / MCP | `agent/` | **MIT** | Declarada en `agent/pyproject.toml`. |
 | Backend serverless e IaC CDK | `backend/` | **MIT** (código del proyecto) | Dependencias de terceros: `aws-cdk-lib` (Apache-2.0), `constructs` (Apache-2.0), `boto3` (Apache-2.0), `moto` (Apache-2.0, solo pruebas), `pytest` (MIT, solo pruebas). |
 | Demostración interactiva y scripts | `demo/`, `scripts/`, `e2e/` | **MIT** | Dependencias de prueba: `mcp` (MIT), `playwright` (Apache-2.0, solo verificación local). |
-| Entorno local de contenedores | `docker-compose.demo.yml` | Imágenes oficiales bajo sus propias licencias | `wordpress:php8.3-apache`, `wordpress:cli-php8.3`, `mariadb:11.4`, `amazon/dynamodb-local`, `python:3.12-slim`. |
+| Contenedores (local y demo pública) | `docker-compose.demo.yml`, `deploy/cloud-demo/` | Imágenes oficiales bajo sus propias licencias | `wordpress:php8.3-apache`, `wordpress:cli-php8.3`, `mariadb:11.4`, `amazon/dynamodb-local`, `python:3.12-slim`, `nginx:1.27-alpine`. |
 
 ---
 

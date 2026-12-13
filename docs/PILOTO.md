@@ -1,6 +1,6 @@
 # Guía de piloto productivo · Peaje 402
 
-Esta guía separa estrictamente los tres entornos y deja el camino técnico listo para que el agente o desarrollador que reciba acceso productivo autorizado mañana pueda desplegar y ejecutar el primer cobro CoDi real sin improvisar.
+Esta guía separa estrictamente los tres entornos y deja el camino técnico listo para que el agente o desarrollador que reciba acceso productivo autorizado pueda desplegar y ejecutar el primer cobro CoDi real sin improvisar.
 
 > **Regla de seguridad:** ningún script local (`make demo`, `make verify`, `make preflight`) despliega recursos en AWS ni envía cobros CoDi reales. La conexión a producción y el primer pago real se ejecutan únicamente tras autorización explícita.
 
@@ -11,8 +11,8 @@ Esta guía separa estrictamente los tres entornos y deja el camino técnico list
 | Entorno | WordPress | Backend / Persistencia | pey / CoDi | Rutas de simulación |
 |---|---|---|---|---|
 | **1. Ensayo local aislado (`make demo`)** | Docker (`127.0.0.1:8401`) | Local Python + DynamoDB Local (`127.0.0.1:8402`) | `MockPey` (sin dinero) | Solo control interno `/_sim/*` en loopback (`DEMO` nunca expone `/dev/pey`) |
-| **2. WordPress de prueba / staging** | Instancia aislada con HTTPS (`stage=staging`) | Stack CDK `Peaje402Backend` con `stage=staging` y tabla DynamoDB propia | Llave de pruebas/piloto del proyecto | **Excluidas por completo** |
-| **3. Producción (`stage=prod`)** | Blog WordPress real con HTTPS | Stack CDK `Peaje402Backend` (`stage=prod`), KMS + DynamoDB propia | Llave productiva exclusiva de Peaje 402 en pey | **Excluidas por completo** |
+| **2. Demo pública (`Peaje402DemoPublica`)** | WordPress real en EC2 detrás de CloudFront (HTTPS) | Backend en contenedor + DynamoDB Local | Simulado (sin dinero) | Bloqueadas desde Internet (404 en el proxy) |
+| **3. Piloto productivo (`Peaje402Piloto`)** | Blog WordPress real con HTTPS | API Gateway + Lambda + DynamoDB + KMS + SSM | Llave exclusiva de Peaje 402 del editor | **No existen** |
 
 No compartas llaves de pey, tablas DynamoDB ni secretos de webhook con Clabe402, Tarjetitas ni Monetta.
 
@@ -29,7 +29,7 @@ make preflight
 Esto verifica sin tocar AWS ni pey:
 - Integridad y checksum SHA-256 de `dist/peaje-402.zip`.
 - Ausencia de credenciales reales en `.env.production.example`.
-- Síntesis limpia de CDK (`stage=prod`) sin `DEMO_CENT_MODE`, sin `/dev/pey`, sin `PEY_MODE` y sin secretos en texto plano en CloudFormation.
+- Síntesis limpia de ambas pilas CDK con contexto sintético; la del piloto sin `DEMO_CENT_MODE`, sin `/dev/pey`, sin `PEY_MODE` y sin secretos en texto plano en CloudFormation.
 - Pruebas de seguridad del backend, agente y plantilla CDK.
 
 ---
@@ -44,7 +44,7 @@ El registro de sitios (`POST /sites`) queda **cerrado por defecto** en producci�
 REG_TOKEN="$(openssl rand -hex 24)"
 aws ssm put-parameter \
   --region us-east-2 \
-  --name /peaje402/prod/registration-token \
+  --name /peaje402/piloto/registro \
   --type SecureString \
   --value "$REG_TOKEN"
 ```
@@ -55,9 +55,10 @@ aws ssm put-parameter \
 cd backend
 source ../.venv/bin/activate
 npx aws-cdk@2 bootstrap aws://<CUENTA_AWS>/us-east-2   # solo primera vez
-npx aws-cdk@2 deploy Peaje402Backend \
-  -c stage=prod \
-  -c registration_token_param=/peaje402/prod/registration-token
+npx aws-cdk@2 deploy Peaje402Piloto \
+  -c entorno=piloto \
+  -c account=<CUENTA_AWS> \
+  -c registration_token_param=/peaje402/piloto/registro
 ```
 
 Comprueba salud (debe mostrar `"environment": "production"` y `"simulation": false`):
@@ -68,7 +69,7 @@ curl -fsS "<ApiUrl>/health"
 
 ### 3.3 WordPress con HTTPS y plugin ZIP
 
-1. Si usas Lightsail: `npx aws-cdk@2 deploy Peaje402DemoWordPress -c demo_wordpress=true`, apunta un dominio al IP estático y habilita HTTPS con `sudo /opt/bitnami/bncert-tool`.
+1. Usa un WordPress propio con HTTPS (la demo pública es solo simulación y no sirve para el piloto).
 2. Comprueba que Apache/Nginx pasa el encabezado `Authorization` a PHP (en Apache `.htaccess`: `SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1`).
 3. En WordPress (`https://<tu-dominio>/wp-admin`): **Plugins > Añadir nuevo > Subir plugin** → sube `dist/peaje-402.zip` (verifica su SHA-256 contra `dist/peaje-402.zip.sha256`) y actívalo.
 4. En **Peaje 402 > Configuración**:
@@ -129,7 +130,7 @@ El abono siempre coincide centavo a centavo con el pago verificado (no existe mo
   - Si expiró antes de confirmarse en el banco: `POST /agents/request/{id}/reconcile` con el `Authorization: Bearer <agent_key>` del agente (o entrega del webhook tardío); el crédito es idempotente por `transactionId` y jamás duplica saldo.
   - Si pey devuelve datos incompletos o importe distinto, la solicitud queda en `NEEDS_REVIEW` o `AMOUNT_MISMATCH` sin abonar.
 - **Cerrar registro de nuevos sitios tras conectar el blog:**
-  - Elimina o rota el parámetro SSM `/peaje402/prod/registration-token` después de dar de alta el sitio; `POST /sites` responderá `401 registration_closed`.
+  - Elimina o rota el parámetro SSM `/peaje402/piloto/registro` después de dar de alta el sitio; `POST /sites` responderá `401 registration_closed`.
 - **Detener cobros en WordPress sin perder datos:**
   - Desactiva el plugin en **Plugins** (conserva opciones, `site_id` y precios) o pulsa **Desconectar este sitio** en **Peaje 402 > Configuración**.
 - **Reversión completa:**
