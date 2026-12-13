@@ -29,6 +29,10 @@ if unzip -l dist/peaje-402.zip | grep -Eq 'peaje-402/(tests|vendor|composer\.|ph
   exit 1
 fi
 
-shasum -a 256 dist/peaje-402.zip > dist/peaje-402.zip.sha256
+if command -v shasum >/dev/null 2>&1; then
+  shasum -a 256 dist/peaje-402.zip > dist/peaje-402.zip.sha256
+else
+  sha256sum dist/peaje-402.zip > dist/peaje-402.zip.sha256
+fi
 echo "dist/peaje-402.zip (v${VERSION})"
 cat dist/peaje-402.zip.sha256

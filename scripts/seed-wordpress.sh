@@ -3,8 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PROJECT="peaje402-demo"
-COMPOSE="docker compose -p ${PROJECT} -f docker-compose.demo.yml"
+PROJECT="${PEAJE_COMPOSE_PROJECT:-peaje402-demo}"
+COMPOSE_FILE="${PEAJE_COMPOSE_FILE:-docker-compose.demo.yml}"
+COMPOSE="docker compose -p ${PROJECT} -f ${COMPOSE_FILE}"
+# Local por defecto; la demo pública (deploy/cloud-demo) pasa su dominio HTTPS.
+WP_URL="${PEAJE_WP_URL:-http://127.0.0.1:8401}"
+API_PUBLIC="${PEAJE_API_PUBLIC:-http://127.0.0.1:8402}"
 
 # shellcheck disable=SC1091
 source scripts/demo-secrets.sh
@@ -14,9 +18,9 @@ wpcli() {
 }
 
 if ! wpcli core is-installed >/dev/null 2>&1; then
-  echo "Instalando WordPress limpio en http://127.0.0.1:8401 ..."
+  echo "Instalando WordPress limpio en ${WP_URL} ..."
   wpcli core install \
-    --url="http://127.0.0.1:8401" \
+    --url="${WP_URL}" \
     --title="Crónica Regia · Demo Peaje 402" \
     --admin_user="editor_demo" \
     --admin_password="${WP_DEMO_ADMIN_PASSWORD}" \
@@ -49,7 +53,7 @@ echo "Sembrando artículos editoriales y conectando el plugin al backend..."
 # aquí con permisos 0600; el contenedor ya no necesita escribir en una carpeta del host.
 SEED_OUT="$(${COMPOSE} run --rm --no-deps -T \
   -e PEAJE_WP_BACKEND_INTERNAL="http://backend:8402" \
-  -e PEAJE_WP_BACKEND_PUBLIC="http://127.0.0.1:8402" \
+  -e PEAJE_WP_BACKEND_PUBLIC="${API_PUBLIC}" \
   -e PEAJE402_REG_TOKEN \
   -e PEAJE_DEMO_WHSEC \
   wpcli wp eval-file /opt/peaje-scripts/seed-wordpress.php)"
@@ -61,4 +65,4 @@ if [[ -z "${CATALOG_B64}" ]]; then
 fi
 ( umask 077; python3 -c "import base64,sys; sys.stdout.write(base64.b64decode(sys.argv[1]).decode())" "${CATALOG_B64}" > .demo-state/catalog.json )
 chmod 600 .demo-state/catalog.json
-echo "WordPress real listo en http://127.0.0.1:8401/"
+echo "WordPress real listo en ${WP_URL}/"

@@ -1,0 +1,155 @@
+# Demo pública de Peaje 402 en una sola instancia EC2 detrás de CloudFront (HTTPS).
+# La crea backend/infra/demo_public_stack.py. Todo es sintético:
+#   - pey simulado en memoria (nunca mueve dinero) y DynamoDB Local
+#   - credenciales generadas en la instancia por scripts/demo-secrets.sh
+#   - las rutas /_sim/ del backend solo existen en la red interna de Docker
+# Solo el proxy publica un puerto (80) y el grupo de seguridad lo abre únicamente a CloudFront.
+# Se ejecuta desde la raíz del repositorio:  docker compose -p peaje402-cloud -f deploy/cloud-demo/docker-compose.cloud.yml ...
+
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${WP_DB_NAME:-peaje402_wp}
+      MARIADB_USER: ${WP_DB_USER:-peaje402}
+      MARIADB_PASSWORD: ${WP_DB_PASSWORD:?falta demo.env}
+      MARIADB_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:?falta demo.env}
+    volumes:
+      - peaje402_cloud_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    restart: unless-stopped
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000' 2>/dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    environment:
+      PEAJE402_HOST: "0.0.0.0"
+      PEAJE402_PORT: "8402"
+      PEAJE402_PUBLIC_URL: "https://${PEAJE_PUBLIC_HOST:?falta el dominio público}/api"
+      PEAJE402_DYNAMODB_ENDPOINT: "http://dynamodb:8000"
+      PEAJE402_TABLE_NAME: "peaje402-demo-publica"
+      PEAJE402_REGISTRATION_TOKEN: "${PEAJE402_REG_TOKEN:?falta demo.env}"
+      PEAJE402_DISABLE_DEV_PEY: "1"
+      PEAJE402_SIM_CONTROL_TOKEN: "${PEAJE402_SIM_TOKEN:?falta demo.env}"
+    depends_on:
+      dynamodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8402/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  wordpress:
+    image: wordpress:php8.3-apache
+    restart: unless-stopped
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:?falta demo.env}
+      WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
+      WORDPRESS_CONFIG_EXTRA: |
+        define( 'WP_ENVIRONMENT_TYPE', 'staging' );
+        // El backend vive en la red interna de Docker (http://backend:8402).
+        define( 'PEAJE402_ALLOW_LOCAL_HTTP', true );
+        // CloudFront termina HTTPS y reenvía CloudFront-Forwarded-Proto.
+        if ( isset( $$_SERVER['HTTP_CLOUDFRONT_FORWARDED_PROTO'] ) && 'https' === $$_SERVER['HTTP_CLOUDFRONT_FORWARDED_PROTO'] ) { $$_SERVER['HTTPS'] = 'on'; }
+        define( 'FORCE_SSL_ADMIN', true );
+        define( 'DISALLOW_FILE_EDIT', true );
+    volumes:
+      - peaje402_cloud_wp:/var/www/html
+      - ../../dist:/opt/peaje-dist:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/wp-login.php || exit 1"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  wpcli:
+    image: wordpress:cli-php8.3
+    profiles: ["tools"]
+    user: "33:33"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:?falta demo.env}
+      WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
+    volumes:
+      - peaje402_cloud_wp:/var/www/html
+      - ../../dist:/opt/peaje-dist:ro
+      - ../../scripts:/opt/peaje-scripts:ro
+    depends_on:
+      wordpress:
+        condition: service_healthy
+
+  demo:
+    image: python:3.12-slim
+    profiles: ["app"]
+    restart: unless-stopped
+    working_dir: /app
+    user: "65534:65534"
+    command:
+      - python
+      - -m
+      - demo.server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8400"
+      - --catalog
+      - /state/catalog.json
+      - --sim-control-url
+      - http://backend:8402
+      - --local-wp-admin-url
+      - ""
+    environment:
+      PEAJE402_SIM_TOKEN: "${PEAJE402_SIM_TOKEN:?falta demo.env}"
+      PEAJE402_WP_INTERNAL_URL: http://wordpress/wp-login.php
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../demo:/app/demo:ro
+      - ../../agent:/app/agent:ro
+      - ../../.demo-state/catalog.json:/state/catalog.json:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      wordpress:
+        condition: service_healthy
+
+  proxy:
+    image: nginx:1.27-alpine
+    profiles: ["app"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - demo
+      - wordpress
+      - backend
+
+volumes:
+  peaje402_cloud_db:
+  peaje402_cloud_wp:

@@ -127,9 +127,11 @@ class DemoSession:
 class DemoService:
     """Orquesta sesiones aisladas de /demo contra WordPress real y el backend real."""
 
-    def __init__(self, catalog_path: Path, sim_control_token: str, *, local_wp_admin_url: str = ""):
+    def __init__(self, catalog_path: Path, sim_control_token: str, *, local_wp_admin_url: str = "", sim_control_url: str = ""):
         self.catalog_path = catalog_path
         self.sim_control_token = sim_control_token
+        # En la demo pública las rutas /_sim/ solo existen en la red interna; el público no las alcanza.
+        self.sim_control_url = sim_control_url.rstrip("/")
         self.local_wp_admin_url = local_wp_admin_url
         self._lock = threading.RLock()
         self._sessions: dict[str, DemoSession] = {}
@@ -139,6 +141,9 @@ class DemoService:
     def load_catalog(self) -> dict:
         data = json.loads(self.catalog_path.read_text(encoding="utf-8"))
         return data
+
+    def _sim_base(self, catalog: dict) -> str:
+        return self.sim_control_url or catalog["api_public_url"]
 
     def _next_synthetic_phone(self) -> str:
         # Teléfono sintético distinto por sesión (5500xxxxxx) para no chocar con 3 push/h entre jueces.
@@ -409,7 +414,7 @@ class DemoService:
             # 1. Aprobar exclusivamente el request_id perteneciente a esta sesión
             st_sim, sim_data, _ = _http_json(
                 "POST",
-                f"{catalog['api_public_url']}/_sim/request/{req_id}/{sim_action}",
+                f"{self._sim_base(catalog)}/_sim/request/{req_id}/{sim_action}",
                 headers={"X-Peaje-Sim-Token": self.sim_control_token},
             )
             if st_sim != 200:
@@ -496,7 +501,7 @@ class DemoService:
             req_id = session.pending_request["request_id"]
             st_sim, _, _ = _http_json(
                 "POST",
-                f"{catalog['api_public_url']}/_sim/request/{req_id}/reject",
+                f"{self._sim_base(catalog)}/_sim/request/{req_id}/reject",
                 headers={"X-Peaje-Sim-Token": self.sim_control_token},
             )
             st_poll, poll_data, _ = _http_json(

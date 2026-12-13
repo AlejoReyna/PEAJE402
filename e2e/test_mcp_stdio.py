@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import os
 import sys
 import urllib.request
@@ -61,7 +62,7 @@ def test_mcp_stdio_client_invokes_real_tools_against_wordpress(tmp_path):
     st, ag = _http_json(
         "POST",
         f"{api}/agents",
-        {"phone": "5500999001", "max_article": "5.00", "max_topup": "10.00", "max_balance": "10.00", "daily_cap": "10.00"},
+        {"phone": "55" + str(secrets.randbelow(10**8)).zfill(8), "max_article": "5.00", "max_topup": "10.00", "max_balance": "10.00", "daily_cap": "10.00"},
     )
     assert st == 201
     st_req, req_data = _http_json(

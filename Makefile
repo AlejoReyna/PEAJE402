@@ -25,7 +25,7 @@ test-php:
 
 test-cdk:
 	cd backend && PATH="$$(cd .. && pwd)/.venv/bin:$$PATH" \
-		npx --yes aws-cdk@2 synth -c demo_wordpress=true --quiet
+		npx --yes aws-cdk@2 synth -c sintetico=true -c registration_token_param=/peaje402/piloto/registro --quiet
 
 test-python:
 	$(PYTEST) backend/tests agent/tests e2e -v

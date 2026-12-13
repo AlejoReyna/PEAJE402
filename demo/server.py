@@ -14,6 +14,7 @@ import json
 import mimetypes
 import os
 import sys
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,24 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from demo.session_service import DemoService  # noqa: E402
+
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _reachable(url: str) -> bool:
+    """True si el servicio responde (2xx o una redirección propia); no sigue redirecciones."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(url, timeout=3) as r:
+            return 200 <= r.status < 400
+    except urllib.error.HTTPError as exc:
+        return 300 <= exc.code < 400
+    except Exception:
+        return False
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "demo.html"
@@ -91,18 +110,16 @@ def make_handler(service: DemoService):
             if path == "/health":
                 try:
                     cat = service.load_catalog()
-                    with urllib.request.urlopen(cat["api_public_url"] + "/health", timeout=3) as r:
-                        backend_ok = r.status == 200
-                    with urllib.request.urlopen(cat["wp_url"] + "/", timeout=3) as r:
-                        wp_ok = r.status == 200
+                    backend_ok = _reachable(service._sim_base(cat) + "/health")
+                    wp_ok = _reachable(os.environ.get("PEAJE402_WP_INTERNAL_URL") or (cat["wp_url"] + "/"))
                     return self._json(200 if (backend_ok and wp_ok) else 503, {
                         "ok": backend_ok and wp_ok,
                         "backend_ok": backend_ok,
                         "wordpress_ok": wp_ok,
                         "environment": "simulation",
                     })
-                except Exception as exc:
-                    return self._json(503, {"ok": False, "error": str(exc)})
+                except Exception:
+                    return self._json(503, {"ok": False, "error": "catalog_unavailable"})
 
             if path in ("/demo", "/demo/"):
                 session, is_new = self._session()
@@ -200,11 +217,18 @@ def main(argv=None):
     parser.add_argument("--catalog", default=os.environ.get("PEAJE402_CATALOG", str(ROOT / ".demo-state" / "catalog.json")))
     parser.add_argument("--sim-control-token", default=os.environ.get("PEAJE402_SIM_TOKEN", ""))
     parser.add_argument("--local-wp-admin-url", default=os.environ.get("PEAJE402_LOCAL_WP_ADMIN", "http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402"))
+    parser.add_argument("--sim-control-url", default=os.environ.get("PEAJE402_SIM_CONTROL_URL", ""),
+                        help="URL interna del backend para /_sim/ (demo pública); por defecto la URL pública del catálogo")
     args = parser.parse_args(argv)
 
     if len(args.sim_control_token) < 16:
         parser.error("falta --sim-control-token (o PEAJE402_SIM_TOKEN); usa make demo, que lo genera localmente")
-    service = DemoService(Path(args.catalog), args.sim_control_token, local_wp_admin_url=args.local_wp_admin_url)
+    service = DemoService(
+        Path(args.catalog),
+        args.sim_control_token,
+        local_wp_admin_url=args.local_wp_admin_url,
+        sim_control_url=args.sim_control_url,
+    )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(service))
     print(f"Peaje 402 Demo lista en http://{args.host}:{args.port}/demo (Simulación · sin movimiento de dinero)", flush=True)
     server.serve_forever()
