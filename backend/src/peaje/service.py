@@ -31,8 +31,28 @@ MX = timezone(timedelta(hours=-6))  # CDMX, sin horario de verano desde 2022
 
 SIMULATION_LABEL = "Simulación · sin movimiento de dinero"
 GRANT_TTL_SECONDS = 300
-OPEN_REQUEST_STATUSES = ("INITIATING", "PENDING", "AMBIGUOUS")
-CREDITABLE_STATUSES = ("INITIATING", "PENDING", "AMBIGUOUS", "EXPIRED")
+
+# Máquina de estados de una recarga (push CoDi). Ver docs/ARQUITECTURA.md.
+#   INITIATING         intención guardada; todavía no sabemos qué contestó pey
+#   PENDING            pey devolvió transactionId; el banco puede aprobar hasta `expires`
+#   AMBIGUOUS          no sabemos si el push salió (timeout, 5xx o la Lambda murió); nunca se reintenta solo
+#   ABANDONED          el agente dejó de esperar (cancelación LOCAL); el banco aún puede aprobar hasta `expires`
+#   EXPIRED            venció el plazo de aprobación sin pago confirmado (inferido por tiempo: pey solo
+#                      reporta PENDING o PAID). Un pago tardío verificado se abona igual.
+#   AMBIGUOUS_EXPIRED  ambigua y ya fuera de plazo: se libera la reserva y queda en la cola de revisión
+#   REJECTED           un evento o consulta del proveedor dijo rechazado (no documentado por pey hoy)
+#   FAILED             pey contestó un error definitivo (4xx): no hubo push
+#   PAID               pago verificado y abonado exactamente una vez
+#   PAID_HELD          pago verificado que no cupo en el saldo máximo: obligación pendiente, nunca se pierde
+#   AMOUNT_MISMATCH    el proveedor confirmó otro importe: no se abona automáticamente, va a revisión
+OPEN_REQUEST_STATUSES = ("INITIATING", "PENDING", "AMBIGUOUS", "ABANDONED")
+NON_CREDITABLE_STATUSES = ("PAID", "PAID_HELD", "AMOUNT_MISMATCH")
+LATE_STATUSES = ("EXPIRED", "ABANDONED", "AMBIGUOUS_EXPIRED", "REJECTED", "FAILED")
+REVIEW_STATUSES = ("AMBIGUOUS", "AMBIGUOUS_EXPIRED", "PAID_HELD", "AMOUNT_MISMATCH")
+_ALL_STATUSES = ("INITIATING", "PENDING", "AMBIGUOUS", "ABANDONED", "EXPIRED", "AMBIGUOUS_EXPIRED", "REJECTED",
+                 "FAILED", "PAID", "PAID_HELD", "AMOUNT_MISMATCH", "NEEDS_REVIEW")
+INITIATING_STALE_SECONDS = 60     # una intención INITIATING más vieja que esto pudo haber llegado a pey
+AMBIGUOUS_GRACE_SECONDS = 300     # margen tras `expires` antes de liberar una reserva ambigua
 
 
 class ApiError(Exception):
@@ -65,7 +85,8 @@ class Settings:
     max_balance_cents: int = 1000_00
     max_price_cents: int = 1000_00
     default_agent: dict = field(
-        default_factory=lambda: {"max_article": 10_00, "max_topup": 50_00, "max_balance": 50_00, "daily_cap": 200_00}
+        # Defaults del concurso: recarga $10, artículo hasta $5, tope diario $10, saldo máximo $10.
+        default_factory=lambda: {"max_article": 5_00, "max_topup": 10_00, "max_balance": 10_00, "daily_cap": 10_00}
     )
 
     @property
@@ -157,7 +178,7 @@ def _origin(url: str) -> tuple[str, str]:
 def _agent_max_topup(acc: dict) -> int:
     if "max_topup" in acc:
         return int(acc["max_topup"])
-    return int(acc.get("pocket", 50_00))
+    return int(acc.get("pocket", 10_00))
 
 
 def _agent_max_balance(acc: dict) -> int:
@@ -366,64 +387,108 @@ class Service:
         return {"ok": True, "grant_id": grant_id, "revoked": True}
 
     # ---------------------------------------------------------- recargas (push)
+    def _settle_open(self, req: dict, now: float) -> dict:
+        """Lleva una solicitud abierta a su estado real antes de decidir si bloquea una recarga nueva."""
+        status = req["status"]
+        if status == "INITIATING" and not req.get("transaction_id") and now - int(req["created"]) > INITIATING_STALE_SECONDS:
+            # La Lambda pudo morir después de llamar a pey: no sabemos si el push salió.
+            if self.store.set_request_status(req["request_id"], "AMBIGUOUS", expected="INITIATING",
+                                             extra={"review_reason": "initiating_stale"}):
+                self.store.put_review(req["site_id"], req["request_id"], status="AMBIGUOUS",
+                                      reason="initiating_stale", amount=int(req["amount_charged"]), kind=req["kind"])
+            req = self.store.get_request(req["request_id"]) or req
+            status = req["status"]
+        if status in ("PENDING", "ABANDONED") and req.get("transaction_id"):
+            req = self.refresh(req)
+            status = req["status"]
+        if status == "ABANDONED" and now > int(req["expires"]):
+            self.store.set_request_status(req["request_id"], "EXPIRED", expected="ABANDONED")
+            self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+            req = self.store.get_request(req["request_id"]) or req
+        elif status == "AMBIGUOUS" and now > int(req["expires"]) + AMBIGUOUS_GRACE_SECONDS:
+            # El banco ya no puede aprobar ese push. Se libera la reserva; un pago tardío verificado
+            # (webhook con externalMetadata o conciliación del editor) se abona igual.
+            if self.store.set_request_status(req["request_id"], "AMBIGUOUS_EXPIRED", expected="AMBIGUOUS"):
+                self.store.put_review(req["site_id"], req["request_id"], status="AMBIGUOUS_EXPIRED",
+                                      reason=req.get("review_reason") or "ambiguous", kind=req["kind"],
+                                      amount=int(req["amount_charged"]))
+            self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+            req = self.store.get_request(req["request_id"]) or req
+        elif status == "PENDING" and not req.get("transaction_id") and now > int(req["expires"]):
+            self.store.set_request_status(req["request_id"], "EXPIRED", expected="PENDING")
+            self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+            req = self.store.get_request(req["request_id"]) or req
+        return req
+
     def _push(self, *, site: dict, secrets: dict, account: dict, kind: str, amount: int,
-              reader_key: str | None = None) -> tuple[dict, bool]:
-        now = int(time.time())
-
-        # 1. Revisar si ya existe una intención abierta o ambigua (recarga en otra pestaña / fallo previo).
-        existing = self.store.get_active_request(account["account"], site["site_id"])
-        if existing and existing["status"] in OPEN_REQUEST_STATUSES:
-            if existing["status"] == "PENDING" and existing.get("transaction_id"):
-                existing = self.refresh(existing)
-            if existing["status"] in OPEN_REQUEST_STATUSES:
-                if existing["status"] == "AMBIGUOUS" or now <= existing["expires"]:
+              reader_key: str | None = None, check_limits=None) -> tuple[dict, bool]:
+        """Reserva atómica + push. Solo quien gana la reserva condicional en DynamoDB llama a pey."""
+        winner = None
+        for _attempt in range(4):
+            now = time.time()
+            ptr = self.store.get_active_pointer(account["account"], site["site_id"])
+            if ptr:
+                existing = self.store.get_request(ptr["request_id"])
+                if existing is None:
+                    self.store.clear_active_request(account["account"], site["site_id"], ptr["request_id"])
+                    continue
+                existing = self._settle_open(existing, now)
+                if existing["status"] in OPEN_REQUEST_STATUSES:
                     return existing, True
-                # Expiró una intención sin respuesta definitiva; se marca expirada y se libera.
-                self.store.set_request_status(existing["request_id"], "EXPIRED", expected=OPEN_REQUEST_STATUSES)
+                # Estado terminal con apuntador huérfano: se libera solo si sigue apuntando a ESA solicitud.
                 self.store.clear_active_request(account["account"], site["site_id"], existing["request_id"])
+                continue
 
-        # 2. Verificar topes de saldo acumulado y monto por recarga antes de disparar push.
-        if kind == "agent":
-            max_topup = _agent_max_topup(account)
-            max_balance = _agent_max_balance(account)
-            if max_topup <= 0 or amount > max_topup:
-                raise ApiError(400, "over_max_topup", f"la recarga excede tu máximo por recarga (${fmt(max_topup)})")
-            current_balance = self.store.get_pocket(account["account"], site["site_id"])
-            if max_balance <= 0 or current_balance + amount > max_balance:
-                raise ApiError(
-                    400,
-                    "over_max_balance",
-                    f"la recarga superaría el saldo máximo permitido para este sitio (${fmt(max_balance)})",
-                )
+            if check_limits:
+                amount = check_limits()
+            if kind == "agent":
+                max_topup = _agent_max_topup(account)
+                max_balance = _agent_max_balance(account)
+                if max_topup <= 0 or amount > max_topup:
+                    raise ApiError(400, "over_max_topup", f"la recarga excede tu máximo por recarga (${fmt(max_topup)})")
+                current_balance = self.store.get_pocket(account["account"], site["site_id"])
+                if max_balance <= 0 or current_balance + amount > max_balance:
+                    raise ApiError(
+                        400,
+                        "over_max_balance",
+                        f"la recarga superaría el saldo máximo permitido para este sitio (${fmt(max_balance)})",
+                    )
 
-        phone = account["phone"]
-        if not self.store.take_push_slot(phone, _hour(now), self.settings.max_push_per_hour):
+            now_i = int(now)
+            intent = {
+                "request_id": keys.new_id("req_"),
+                "site_id": site["site_id"],
+                "account": account["account"],
+                "kind": kind,
+                "amount_nominal": amount,
+                "amount_charged": amount,
+                "currency": "MXN",
+                "status": "INITIATING",
+                "created": now_i,
+                "expires": now_i + PUSH_EXPIRATION_SECONDS + 60,
+                "reader_key": reader_key,
+                "ttl": now_i + 30 * 86400,
+            }
+            if self.store.reserve_intent(intent):
+                winner = intent
+                break
+            # Otra solicitud ganó la reserva: en la siguiente vuelta se reutiliza la suya.
+        if winner is None:
+            raise ApiError(409, "request_in_progress", "hay otra recarga en curso; vuelve a consultar en unos segundos")
+
+        intent = winner
+        request_id = intent["request_id"]
+        if not self.store.take_push_slot(account["phone"], _hour(intent["created"]), self.settings.max_push_per_hour):
+            self.store.set_request_status(request_id, "FAILED", expected="INITIATING",
+                                          extra={"review_reason": "too_many_pushes"})
+            self.store.clear_active_request(account["account"], site["site_id"], request_id)
             raise ApiError(429, "too_many_pushes", "demasiados pushes a ese celular en la última hora")
 
-        # 3. Persistir intención ANTES de llamar a pey.
-        request_id = keys.new_id("req_")
-        intent = {
-            "request_id": request_id,
-            "site_id": site["site_id"],
-            "account": account["account"],
-            "kind": kind,
-            "amount_nominal": amount,
-            "amount_charged": amount,
-            "currency": "MXN",
-            "status": "INITIATING",
-            "created": now,
-            "expires": now + PUSH_EXPIRATION_SECONDS + 60,
-            "reader_key": reader_key,
-            "ttl": now + 30 * 86400,
-        }
-        self.store.put_intent(intent)
-
-        # 4. Solicitar el push a pey por el importe exacto en centavos (sin distorsión).
         try:
             push = self.pey.create_push(
                 secrets["pey_api_key"],
                 amount_cents=amount,
-                phone=phone,
+                phone=account["phone"],
                 concept=f"Peaje 402 {site['name']}",
                 bank_account_id=site.get("bank_account_id"),
                 metadata={
@@ -438,6 +503,8 @@ class Service:
                     request_id, "AMBIGUOUS", expected="INITIATING",
                     extra={"review_reason": "pey_ambiguous_response"},
                 )
+                self.store.put_review(site["site_id"], request_id, status="AMBIGUOUS",
+                                      reason="pey_ambiguous_response", amount=amount, kind=kind)
                 raise ApiError(
                     502,
                     "pey_ambiguous",
@@ -447,7 +514,7 @@ class Service:
             self.store.clear_active_request(account["account"], site["site_id"], request_id)
             raise ApiError(502, "pey_error", str(exc)) from None
 
-        # 5. Vincular transactionId. Si un webhook temprano ya acreditó la intención, attach_transaction no sobrescribe PAID.
+        # Si un webhook temprano ya acreditó la intención, attach_transaction no sobrescribe PAID.
         self.store.attach_transaction(
             request_id, push.transaction_id, codi_id=push.codi_id, new_status="PENDING", ttl=intent["ttl"]
         )
@@ -478,6 +545,34 @@ class Service:
             view["late_reconciled"] = True
         return view
 
+    def plan_topup(self, acc: dict, site_id: str, *, price: int | None, preferred: int | None) -> int:
+        """Calcula cuánto pedir con saldo actual, precio, saldo máximo, recarga máxima y tope diario."""
+        max_topup = _agent_max_topup(acc)
+        max_balance = _agent_max_balance(acc)
+        balance = self.store.get_pocket(acc["account"], site_id)
+        room = max(0, max_balance - balance)
+        ceiling = min(max_topup, room)
+        if price is not None:
+            if price > int(acc["max_article"]):
+                raise ApiError(400, "over_max_article",
+                               f"el artículo cuesta ${fmt(price)} y tu tope por artículo es ${fmt(int(acc['max_article']))}")
+            spent = self.store.get_day_spent(acc["account"], today_mx())
+            if spent + price > int(acc.get("daily_cap", 0)):
+                raise ApiError(400, "daily_cap", "ese cobro rebasaría tu tope diario; no se inició ninguna recarga")
+            need = max(0, price - balance)
+            if need == 0:
+                raise ApiError(409, "balance_sufficient", f"tu saldo de ${fmt(balance)} ya alcanza para este artículo")
+            if need > ceiling:
+                raise ApiError(
+                    400, "topup_cannot_cover_price",
+                    f"para pagar ${fmt(price)} hacen falta ${fmt(need)}, pero tus límites solo permiten recargar "
+                    f"${fmt(ceiling)} (saldo ${fmt(balance)}, saldo máximo ${fmt(max_balance)})",
+                )
+            amount = min(preferred if preferred is not None else max_topup, ceiling)
+            return max(amount, need)
+        amount = preferred if preferred is not None else min(max_topup, room) or max_topup
+        return amount
+
     def agent_request(self, key: str, body: dict) -> dict:
         acc = self._account(key, "agent")
         site, secrets = self._site(body.get("site_id", ""))
@@ -486,16 +581,25 @@ class Service:
             raise ApiError(400, "over_max_topup", "tu cuenta tiene límite de recarga en $0.00")
         if int(acc.get("daily_cap", 0)) <= 0:
             raise ApiError(400, "daily_cap", "tu tope diario es $0.00; no se inició ninguna recarga")
-        amount = _cents(body, "amount", max_topup, max_topup, minimum=1)
-        req, reused = self._push(site=site, secrets=secrets, account=acc, kind="agent", amount=amount)
+        price = _optional_cents(body, "price", maximum=self.settings.max_price_cents, minimum=1)
+        preferred = _optional_cents(body, "amount", maximum=max_topup, minimum=1)
+        if body.get("amount") not in (None, "") and preferred is None:
+            raise ApiError(400, "invalid_amount", "amount inválido")
+
+        def limits() -> int:
+            return self.plan_topup(acc, site["site_id"], price=price, preferred=preferred)
+
+        req, reused = self._push(site=site, secrets=secrets, account=acc, kind="agent", amount=0, check_limits=limits)
         view = self._request_view(req, reused=reused)
         if reused:
             view["message"] = (
                 f"Ya existe una solicitud activa ({view['request_ref']}) por ${view['amount']} "
-                f"para {mask_phone(acc['phone'])}. Reanúdala o espera su confirmación."
+                f"para {mask_phone(acc['phone'])}. Reanúdala o espera su confirmación; no se envió otro push."
             )
         else:
-            view["message"] = f"Push CoDi por ${fmt(amount)} enviado a {mask_phone(acc['phone'])}. Apruébalo en tu app bancaria."
+            view["message"] = (
+                f"Push CoDi por ${view['amount']} enviado a {mask_phone(acc['phone'])}. Apruébalo en tu app bancaria."
+            )
         view["poll"] = f"{self.settings.public_url}/agents/request/{req['request_id']}"
         return view
 
@@ -517,78 +621,75 @@ class Service:
     ) -> bool:
         """Exige confirmación inequívoca de transacción, sitio, cuenta, método e importe exacto.
 
-        Ante datos ausentes, ilegibles o inconsistentes nunca abona por inferencia.
+        Ante datos ausentes, ilegibles o inconsistentes nunca abona por inferencia. Un evento
+        defectuoso deja nota en la cola de revisión pero NO cierra la solicitud: una confirmación
+        válida posterior (webhook repetido o consulta a pey) todavía puede abonarla.
         """
-        if req["status"] not in CREDITABLE_STATUSES:
+        if req["status"] in NON_CREDITABLE_STATUSES:
             return False
 
-        # 1. Confirmación inequívoca de estado PAID
         if (status or "").upper() != "PAID":
             return False
 
-        # 2. Transacción obligatoria y consistente con la solicitud
         if not isinstance(tx_id, str) or not tx_id.strip():
-            self._mark_review(req, "missing_transaction_id")
+            self._note_review(req, "missing_transaction_id")
             return False
         if req.get("transaction_id") and req["transaction_id"] != tx_id:
-            self._mark_review(req, "transaction_mismatch")
+            self._note_review(req, "transaction_mismatch")
             return False
 
-        # 3. Moneda y método CoDi según contrato de pey
         if (currency or "").upper() != "MXN":
-            self._mark_review(req, "invalid_currency")
+            self._note_review(req, "invalid_currency")
             return False
         if (payment_method or "").upper() != "CODI":
-            self._mark_review(req, "invalid_payment_method")
+            self._note_review(req, "invalid_payment_method")
             return False
         if payable_type is not None and payable_type.upper() not in VALID_CODI_PAYABLE_TYPES:
-            self._mark_review(req, "invalid_payable_type")
+            self._note_review(req, "invalid_payable_type")
             return False
 
-        # 4. Cuenta bancaria destino (si el sitio especificó bank_account_id y el proveedor lo devuelve)
         if site.get("bank_account_id") and bank_account_id and bank_account_id != site["bank_account_id"]:
-            self._mark_review(req, "bank_account_mismatch")
+            self._note_review(req, "bank_account_mismatch")
             return False
 
-        # 5. Vinculación de sitio, solicitud y cuenta vía externalMetadata
         meta = external_metadata or {}
         if meta:
             if meta.get("peaje_site_id") and meta["peaje_site_id"] != req["site_id"]:
-                self._mark_review(req, "metadata_site_mismatch")
+                self._note_review(req, "metadata_site_mismatch")
                 return False
             if meta.get("peaje_request_id") and meta["peaje_request_id"] != req["request_id"]:
-                self._mark_review(req, "metadata_request_mismatch")
+                self._note_review(req, "metadata_request_mismatch")
                 return False
             if meta.get("peaje_account_hash") and meta["peaje_account_hash"] != req["account"][:16]:
-                self._mark_review(req, "metadata_account_mismatch")
+                self._note_review(req, "metadata_account_mismatch")
                 return False
         elif not req.get("transaction_id"):
-            # Si todavía no teníamos transaction_id (evento temprano / ambiguo), exigimos metadatos completos.
-            self._mark_review(req, "missing_metadata")
+            self._note_review(req, "missing_metadata")
             return False
 
-        # 6. Importe exacto en centavos enteros: ausente o ilegible NUNCA se abona.
         if not isinstance(paid_cents, int) or isinstance(paid_cents, bool) or paid_cents <= 0:
-            self._mark_review(req, "missing_or_invalid_amount")
+            self._note_review(req, "missing_or_invalid_amount")
             return False
         if paid_cents != int(req["amount_charged"]):
-            self.store.set_request_status(
+            if self.store.set_request_status(
                 req["request_id"],
                 "AMOUNT_MISMATCH",
-                expected=CREDITABLE_STATUSES,
-                extra={"review_reason": "amount_mismatch", "observed_cents": paid_cents},
-            )
+                expected=tuple(s for s in _ALL_STATUSES if s not in NON_CREDITABLE_STATUSES),
+                extra={"review_reason": "amount_mismatch", "observed_cents": paid_cents, "transaction_id": tx_id},
+            ):
+                self.store.put_review(req["site_id"], req["request_id"], status="AMOUNT_MISMATCH",
+                                      reason="amount_mismatch", amount=int(req["amount_charged"]),
+                                      observed=paid_cents, kind=req["kind"])
             self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
             return False
 
-        # 7. Respetar tope de saldo acumulado del agente al acreditar (si aplica).
         max_balance: int | None = None
         if req["kind"] == "agent":
             acc = self.store.get_account(req["account"])
             if acc:
                 max_balance = _agent_max_balance(acc)
 
-        late = req["status"] == "EXPIRED"
+        late = req["status"] in LATE_STATUSES
         outcome = self.store.credit(
             req,
             keys.new_id("mov_"),
@@ -601,26 +702,39 @@ class Service:
             max_balance=max_balance,
         )
         if outcome == CreditResult.BALANCE_CAP:
-            self._mark_review(req, "balance_cap_exceeded")
+            # El dinero ya se recibió: queda como obligación pendiente, nunca desaparece.
+            self.store.hold_payment(req, keys.new_id("mov_"), transaction_id=tx_id, paid_cents=paid_cents,
+                                    source=source, tx_ref=keys.short_ref(tx_id),
+                                    tracking_ref=keys.short_ref(tracking_key), late=late)
             return False
         return outcome == CreditResult.CREDITED
 
-    def _mark_review(self, req: dict, reason: str) -> None:
-        self.store.set_request_status(
-            req["request_id"],
-            "NEEDS_REVIEW",
-            expected=CREDITABLE_STATUSES,
-            extra={"review_reason": reason},
-        )
-        self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+    def _note_review(self, req: dict, reason: str) -> None:
+        """Deja constancia auditable sin cerrar la solicitud (una confirmación válida aún puede abonarla)."""
+        self.store.set_request_status(req["request_id"], req["status"], expected=req["status"],
+                                      extra={"review_reason": reason, "review_at": int(time.time())})
+        self.store.put_review(req["site_id"], req["request_id"], status=req["status"], reason=reason,
+                              amount=int(req["amount_charged"]), kind=req["kind"])
+
+    def _release_held(self, account: dict, site_id: str) -> int:
+        """Abona pagos retenidos cuando ya caben en el saldo máximo. Devuelve cuántos se liberaron."""
+        released = 0
+        max_balance = _agent_max_balance(account) if account.get("kind") == "agent" else None
+        for held in self.store.held_for(account["account"], site_id):
+            if self.store.release_held(account["account"], held, keys.new_id("mov_"), max_balance):
+                released += 1
+        return released
 
     def refresh(self, req: dict, *, allow_late: bool = False) -> dict:
         """Consulta a pey como respaldo cuando el webhook no llega o la recarga venció tarde."""
-        checkable = ("PENDING", "EXPIRED") if allow_late else ("PENDING",)
+        checkable = ("PENDING", "ABANDONED", "AMBIGUOUS")
+        if allow_late:
+            checkable += ("EXPIRED", "AMBIGUOUS_EXPIRED", "REJECTED")
         if req["status"] not in checkable:
             return req
+        now = time.time()
         if not req.get("transaction_id"):
-            if time.time() > req["expires"] and req["status"] == "PENDING":
+            if now > req["expires"] and req["status"] == "PENDING":
                 self.store.set_request_status(req["request_id"], "EXPIRED", expected="PENDING")
                 self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
             return self.store.get_request(req["request_id"]) or req
@@ -631,33 +745,30 @@ class Service:
         except PeyError:
             tx = None
 
-        if tx:
-            tx_status = tx.status.upper()
-            if tx_status == "PAID":
-                self._verify_and_apply_payment(
-                    req,
-                    site=site,
-                    tx_id=tx.id,
-                    status=tx_status,
-                    paid_cents=tx.amount_cents,
-                    currency=tx.currency,
-                    payment_method=tx.payment_method,
-                    payable_type=tx.payable_type,
-                    bank_account_id=tx.bank_account_id,
-                    external_metadata=tx.external_metadata,
-                    tracking_key=tx.tracking_key,
-                    source="reconcile" if req["status"] == "EXPIRED" else "poll",
-                )
-            elif tx_status == "REJECTED" and req["status"] == "PENDING":
-                self.store.set_request_status(req["request_id"], "REJECTED", expected="PENDING")
-                self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
-            elif tx_status == "EXPIRED" and req["status"] == "PENDING":
-                self.store.set_request_status(req["request_id"], "EXPIRED", expected="PENDING")
-                self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
-            elif req["status"] == "PENDING" and time.time() > req["expires"]:
-                self.store.set_request_status(req["request_id"], "EXPIRED", expected="PENDING")
-                self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
-        elif req["status"] == "PENDING" and time.time() > req["expires"]:
+        if tx and tx.status.upper() == "PAID":
+            self._verify_and_apply_payment(
+                req,
+                site=site,
+                tx_id=tx.id,
+                status="PAID",
+                paid_cents=tx.amount_cents,
+                currency=tx.currency,
+                payment_method=tx.payment_method,
+                payable_type=tx.payable_type,
+                bank_account_id=tx.bank_account_id,
+                external_metadata=tx.external_metadata,
+                tracking_key=tx.tracking_key,
+                source="reconcile" if req["status"] in LATE_STATUSES else "poll",
+            )
+        elif tx and tx.status.upper() == "REJECTED" and req["status"] in ("PENDING", "ABANDONED"):
+            self.store.set_request_status(req["request_id"], "REJECTED", expected=("PENDING", "ABANDONED"),
+                                          extra={"verification_source": "provider"})
+            self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+        elif tx and tx.status.upper() == "EXPIRED" and req["status"] in ("PENDING", "ABANDONED"):
+            self.store.set_request_status(req["request_id"], "EXPIRED", expected=("PENDING", "ABANDONED"))
+            self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
+        elif req["status"] == "PENDING" and now > req["expires"]:
+            # pey solo reporta PENDING o PAID: el vencimiento se infiere por tiempo.
             self.store.set_request_status(req["request_id"], "EXPIRED", expected="PENDING")
             self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
 
@@ -669,27 +780,89 @@ class Service:
         if not req or req["account"] != acc["account"]:
             raise ApiError(404, "unknown_request", "solicitud desconocida")
         req = self.refresh(req, allow_late=reconcile)
+        if req["status"] == "PAID_HELD":
+            self._release_held(acc, req["site_id"])
+            req = self.store.get_request(request_id) or req
         view = self._request_view(req)
-        if req["status"] == "PAID":
+        if req["status"] in ("PAID", "PAID_HELD"):
             view["balance"] = fmt(self.store.get_pocket(acc["account"], req["site_id"]))
         return view
 
     def agent_cancel_request(self, key: str, request_id: str) -> dict:
-        """Marca como rechazada/cancelada una solicitud pendiente o ambigua si aún no se pagó."""
+        """El agente deja de esperar. Es un abandono LOCAL: pey no ofrece cancelar un push.
+
+        La reserva se mantiene hasta que el push vence en el banco para no enviar un segundo push
+        que el dueño del celular podría aprobar junto con el primero. Si aun así aprueba el primero,
+        el pago verificado se abona.
+        """
         acc = self._account(key, "agent")
         req = self.store.get_request(request_id) if request_id.startswith("req_") else None
         if not req or req["account"] != acc["account"]:
             raise ApiError(404, "unknown_request", "solicitud desconocida")
         if req["status"] == "PENDING" and req.get("transaction_id"):
             req = self.refresh(req)
-        if req["status"] in OPEN_REQUEST_STATUSES:
-            self.store.set_request_status(req["request_id"], "REJECTED", expected=OPEN_REQUEST_STATUSES)
-            self.store.clear_active_request(acc["account"], req["site_id"], req["request_id"])
+        if req["status"] in ("INITIATING", "PENDING"):
+            self.store.set_request_status(req["request_id"], "ABANDONED", expected=("INITIATING", "PENDING"),
+                                          extra={"abandoned_at": int(time.time())})
             req = self.store.get_request(request_id) or req
         view = self._request_view(req)
+        if req["status"] == "ABANDONED":
+            view["message"] = ("Dejamos de esperar este push. Si lo apruebas en tu banco antes de que venza, "
+                               "el pago se abona; mientras tanto no enviaremos otro.")
         if req["status"] == "PAID":
             view["balance"] = fmt(self.store.get_pocket(acc["account"], req["site_id"]))
         return view
+
+    # ------------------------------------------------------ cola de revisión
+    def review_queue(self, site: dict) -> dict:
+        items = []
+        for r in self.store.list_review(site["site_id"]):
+            req = self.store.get_request(r["request_id"]) or {}
+            items.append({
+                "request_id": r["request_id"],
+                "request_ref": keys.short_ref(r["request_id"]),
+                "tx_ref": keys.short_ref(req.get("transaction_id")),
+                "status": req.get("status", r.get("status")),
+                "reason": req.get("review_reason") or r.get("reason"),
+                "amount": fmt(int(r.get("amount", req.get("amount_charged", 0)) or 0)),
+                "observed": fmt(int(r["observed"])) if r.get("observed") is not None else None,
+                "kind": r.get("kind"),
+                "at": int(r.get("at", 0)),
+            })
+        items.sort(key=lambda i: i["at"], reverse=True)
+        return {"items": items, "count": len(items), "environment": self.settings.environment,
+                "simulation": self.settings.is_simulation}
+
+    def site_reconcile(self, site: dict, request_id: str, body: dict) -> dict:
+        """Procedimiento del editor para dinero recibido pero no abonado.
+
+        Vuelve a consultar a pey. Si la solicitud era ambigua y el editor encontró el transactionId en
+        su tablero de pey, puede indicarlo: se vincula y se verifica contra GET /transaction/{id}.
+        Nada se abona sin que pey confirme PAID, importe exacto, MXN y CoDi.
+        """
+        req = self.store.get_request(request_id) if request_id.startswith("req_") else None
+        if not req or req["site_id"] != site["site_id"]:
+            raise ApiError(404, "unknown_request", "solicitud desconocida")
+        tx_id = _text(body, "transaction_id", 40, required=False)
+        if tx_id:
+            if not tx_id.isalnum():
+                raise ApiError(400, "invalid_field", "transaction_id inválido")
+            if req.get("transaction_id") and req["transaction_id"] != tx_id:
+                raise ApiError(409, "transaction_mismatch", "la solicitud ya está ligada a otra transacción")
+            if not req.get("transaction_id"):
+                if self.store.request_for_transaction(tx_id):
+                    raise ApiError(409, "transaction_in_use", "esa transacción ya está ligada a otra solicitud")
+                self.store.attach_transaction(request_id, tx_id, new_status="", ttl=int(req["ttl"]))
+                self.store.set_request_status(request_id, req["status"], expected=req["status"],
+                                              extra={"transaction_id": tx_id})
+                req = self.store.get_request(request_id) or req
+        req = self.refresh(req, allow_late=True)
+        if req["status"] == "PAID_HELD":
+            acc = self.store.get_account(req["account"])
+            if acc:
+                self._release_held(acc, req["site_id"])
+                req = self.store.get_request(request_id) or req
+        return self._request_view(req)
 
     # --------------------------------------------------------------- webhook
     def webhook(self, site_id: str, headers: dict, raw: bytes) -> dict:
@@ -727,8 +900,11 @@ class Service:
         if not req or req["site_id"] != site["site_id"]:
             return {"ok": True, "ignored": True}
 
+        # pey hoy solo documenta codi.pn.payment_received para push. Aceptamos rechazos/vencimientos si algún
+        # día llegan, pero nunca impiden abonar un pago verificado después.
         if ev_type in ("codi.pn.payment_rejected", "codi.pn.payment_cancelled"):
-            changed = self.store.set_request_status(req["request_id"], "REJECTED", expected=OPEN_REQUEST_STATUSES)
+            changed = self.store.set_request_status(req["request_id"], "REJECTED", expected=OPEN_REQUEST_STATUSES,
+                                                    extra={"verification_source": "webhook"})
             if changed:
                 self.store.clear_active_request(req["account"], req["site_id"], req["request_id"])
             return {"ok": True, "credited": False, "status": "REJECTED" if changed else req["status"]}
@@ -742,35 +918,71 @@ class Service:
         if ev_type not in ("codi.pn.payment_received", "codi.qr.payment_received"):
             return {"ok": True, "ignored": True}
 
-        event_status = str(event.get("status") or "PAID").upper()
-        event_currency = str(event.get("currency") or "").upper() or None
-        event_method = str(event.get("paymentMethod") or "").upper() or None
-        event_payable = str(event.get("payableType") or "").upper() or None
-        # Compatibilidad con eventos pey mínimos de CoDi que solo envían type + transactionId + amount:
-        # exigimos explícitamente que si currency/paymentMethod no vienen en el evento, sean confirmados o coherentes.
-        # Si el evento trae currency o paymentMethod inválidos, se rechaza. Si no trae currency/method,
-        # para codi.*.payment_received inferimos método CoDi únicamente cuando el tipo de evento es codi.*,
-        # PERO el importe, la firma, la transacción y el sitio siguen siendo obligatorios y estrictos.
-        if event_method is None and ev_type.startswith("codi."):
-            event_method = "CODI"
-        if event_currency is None and event.get("amount") is not None:
-            event_currency = "MXN"
+        # Importe del evento: ausente es distinto de ilegible (p. ej. 10.001). Ilegible nunca se abona.
+        event_amount_present = event.get("amount") is not None
+        event_cents = _parse_optional_cents(event.get("amount"))
+        if event_amount_present and event_cents is None:
+            self._note_review(req, "invalid_event_amount")
+            updated = self.store.get_request(req["request_id"]) or req
+            return {"ok": True, "credited": False, "status": updated["status"]}
 
-        paid_cents = _parse_optional_cents(event.get("amount"))
-        credited = self._verify_and_apply_payment(
-            req,
-            site=site,
-            tx_id=tx if isinstance(tx, str) else None,
-            status=event_status,
-            paid_cents=paid_cents,
-            currency=event_currency,
-            payment_method=event_method,
-            payable_type=event_payable,
-            bank_account_id=str(event.get("bankAccountId")) if event.get("bankAccountId") else None,
-            external_metadata=ext_meta,
-            tracking_key=str(meta.get("trackingKey")) if meta.get("trackingKey") else None,
-            source="webhook",
-        )
+        tx_id = tx if isinstance(tx, str) and tx else None
+        # Confirmación independiente: GET /transaction/{id} con la llave del sitio.
+        api_tx = None
+        if tx_id:
+            try:
+                api_tx = self.pey.get_transaction(secrets["pey_api_key"], tx_id)
+            except PeyError:
+                api_tx = None
+
+        if api_tx is not None:
+            if api_tx.status.upper() != "PAID":
+                # El evento llegó antes de que la consulta lo refleje: no abonamos todavía. El sondeo o
+                # el reintento del webhook lo completarán.
+                return {"ok": True, "credited": False, "status": req["status"], "pending_confirmation": True}
+            if event_cents is not None and api_tx.amount_cents is not None and event_cents != api_tx.amount_cents:
+                self._note_review(req, "event_amount_differs_from_api")
+                updated = self.store.get_request(req["request_id"]) or req
+                return {"ok": True, "credited": False, "status": updated["status"]}
+            credited = self._verify_and_apply_payment(
+                req,
+                site=site,
+                tx_id=api_tx.id or tx_id,
+                status="PAID",
+                paid_cents=api_tx.amount_cents,
+                currency=api_tx.currency or "MXN",
+                payment_method=api_tx.payment_method or ("CODI" if ev_type.startswith("codi.") else None),
+                payable_type=api_tx.payable_type,
+                bank_account_id=api_tx.bank_account_id or (str(event.get("bankAccountId")) if event.get("bankAccountId") else None),
+                external_metadata=ext_meta or api_tx.external_metadata,
+                tracking_key=str(meta.get("trackingKey")) if meta.get("trackingKey") else api_tx.tracking_key,
+                source="webhook+api",
+            )
+        else:
+            # Sin consulta disponible: el evento firmado (Standard Webhooks) con la forma oficial de pey.
+            # El tipo codi.*.payment_received implica CoDi; un evento con importe implica MXN. Importe,
+            # firma, transacción y sitio siguen siendo obligatorios y estrictos.
+            event_status = str(event.get("status") or "PAID").upper()
+            event_currency = str(event.get("currency") or "").upper() or None
+            event_method = str(event.get("paymentMethod") or "").upper() or None
+            if event_method is None and ev_type.startswith("codi."):
+                event_method = "CODI"
+            if event_currency is None and event_cents is not None:
+                event_currency = "MXN"
+            credited = self._verify_and_apply_payment(
+                req,
+                site=site,
+                tx_id=tx_id,
+                status=event_status,
+                paid_cents=event_cents,
+                currency=event_currency,
+                payment_method=event_method,
+                payable_type=str(event.get("payableType") or "").upper() or None,
+                bank_account_id=str(event.get("bankAccountId")) if event.get("bankAccountId") else None,
+                external_metadata=ext_meta,
+                tracking_key=str(meta.get("trackingKey")) if meta.get("trackingKey") else None,
+                source="webhook",
+            )
         updated = self.store.get_request(req["request_id"]) or req
         return {"ok": True, "credited": credited, "status": updated["status"]}
 
@@ -842,6 +1054,8 @@ class Service:
         )
         balance = fmt(self.store.get_pocket(account["account"], site["site_id"]))
         if result == ChargeResult.CHARGED:
+            if self._release_held(account, site["site_id"]):
+                balance = fmt(self.store.get_pocket(account["account"], site["site_id"]))
             return {"ok": True, "charged": fmt(price), "balance": balance, "kind": kind}
         if result == ChargeResult.ALREADY:
             self.store.record_reread(
@@ -851,13 +1065,16 @@ class Service:
         reason = "insufficient_pocket" if result == ChargeResult.INSUFFICIENT else "daily_cap"
         if reason == "insufficient_pocket" and balance == "0.00":
             reason = "no_pocket"
-        return {
-            "ok": False,
-            "reason": reason,
-            "balance": balance,
-            "kind": kind,
-            "pocket_topup": fmt(_agent_max_topup(account)),
-        }
+        out = {"ok": False, "reason": reason, "balance": balance, "kind": kind}
+        if kind == "agent" and reason != "daily_cap":
+            try:
+                out["pocket_topup"] = fmt(self.plan_topup(account, site["site_id"], price=price, preferred=None))
+            except ApiError as exc:
+                out["pocket_topup"] = "0.00"
+                out["topup_blocked"] = exc.code
+        elif kind == "agent":
+            out["pocket_topup"] = "0.00"
+        return out
 
     def unlocked(self, site: dict, body: dict) -> dict:
         key = body.get("account_key", "")
@@ -874,7 +1091,7 @@ class Service:
     def reader_request(self, site: dict, secrets: dict, body: dict) -> dict:
         """El lector deja su celular en el blog; el plugin pide el push en su nombre."""
         phone = _phone(body)
-        amount = _cents(body, "amount", 50_00, self.settings.max_pocket_cents)
+        amount = _cents(body, "amount", 10_00, self.settings.max_pocket_cents)
         key = keys.new_account_key("reader")
         account = {"account": keys.key_hash(key), "kind": "reader", "phone": phone, "pocket": amount,
                    "created": int(time.time())}
@@ -902,6 +1119,7 @@ class Service:
         topup_cents = int(s.get("topup_cents", 0))
         agent_cents = int(s.get("agent_cents", 0))
         reader_cents = int(s.get("reader_cents", 0))
+        held_cents = int(s.get("held_cents", 0))
         pending_cents = max(0, int(s.get("pending_balance_cents", topup_cents - agent_cents - reader_cents)))
         movements = [
             {
@@ -937,6 +1155,11 @@ class Service:
             },
             "topups": {"total": fmt(topup_cents), "count": int(s.get("topups", 0))},
             "pending_balance": fmt(pending_cents),
+            # Dinero CoDi recibido = abonado a bolsillos + retenido por saldo máximo (obligación pendiente).
+            "codi_received": fmt(topup_cents + held_cents),
+            "consumed": fmt(agent_cents + reader_cents),
+            "held": {"total": fmt(held_cents), "count": int(s.get("held_count", 0))},
+            "review_count": len(self.store.list_review(site["site_id"])),
             "last_payment": last_payment,
             "recent": movements,
             "environment": self.settings.environment,

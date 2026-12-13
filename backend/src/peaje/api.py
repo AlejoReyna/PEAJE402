@@ -36,6 +36,8 @@ class App:
             ("POST", re.compile(r"^/sites/me$"), self.update_site),
             ("GET", re.compile(r"^/sites/me/stats$"), self.site_stats),
             ("GET", re.compile(r"^/sites/me/diagnostics$"), self.site_diagnostics),
+            ("GET", re.compile(r"^/sites/me/review$"), self.site_review),
+            ("POST", re.compile(r"^/sites/me/review/(?P<id>req_[0-9a-f]{28})/reconcile$"), self.site_reconcile),
             ("POST", re.compile(r"^/agents$"), self.create_agent),
             ("GET", re.compile(r"^/agents/me$"), self.agent_me),
             ("POST", re.compile(r"^/agents/grants$"), self.create_grant),
@@ -111,6 +113,14 @@ class App:
     def site_diagnostics(self, headers, raw, path, method, **_):
         site, secrets = self.s.authenticate_site(headers, method, path, raw)
         return _json(200, self.s.site_diagnostics(site, secrets))
+
+    def site_review(self, headers, raw, path, method, **_):
+        site, _secrets = self.s.authenticate_site(headers, method, path, raw)
+        return _json(200, self.s.review_queue(site))
+
+    def site_reconcile(self, headers, raw, path, method, id, **_):  # noqa: A002
+        site, _secrets = self.s.authenticate_site(headers, method, path, raw)
+        return _json(200, self.s.site_reconcile(site, id, self._body(raw)))
 
     def create_agent(self, raw, **_):
         return _json(201, self.s.create_agent(self._body(raw)))

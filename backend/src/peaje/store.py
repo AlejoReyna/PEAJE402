@@ -8,7 +8,9 @@ Elementos:
   ACCT#{hash}            META                       cuenta de agente o lector (solo el hash de la llave)
   ACCT#{hash}            POCKET#{site}              bolsillo prepagado de esa cuenta en ese sitio
   ACCT#{hash}            DAY#{aaaa-mm-dd}           gasto del día (tope diario)
-  ACCT#{hash}            ACTIVE_REQ#{site}          intención de recarga activa (evita push duplicado)
+  ACCT#{hash}            ACTIVE_REQ#{site}          reserva atómica de la recarga activa (un solo push por cuenta+sitio)
+  ACCT#{hash}            HELD#{site}#{req}          pago confirmado retenido por saldo máximo (obligación pendiente)
+  SITE#{site}            REVIEW#{req}               solicitud que requiere revisión o conciliación (cola del editor)
   GRANT#{hash}           META                       pase revocable de alcance restringido (sitio/post/tope)
   REQ#{id}               META                       intención / solicitud de recarga (push CoDi)
   PEYTX#{tx}             META                       transactionId de pey -> solicitud; marca idempotente de abono
@@ -215,19 +217,27 @@ class Store:
             raise
 
     # --- intenciones y solicitudes de recarga -----------------------------
-    def put_intent(self, req: dict) -> None:
-        """Persiste la intención ANTES de llamar a pey."""
-        self._put({"pk": f"REQ#{req['request_id']}", "sk": "META", **req}, "attribute_not_exists(pk)")
-        self.db.put_item(
-            TableName=self.table,
-            Item=ser({
-                "pk": f"ACCT#{req['account']}",
-                "sk": f"ACTIVE_REQ#{req['site_id']}",
-                "request_id": req["request_id"],
-                "expires": req["expires"],
-                "ttl": req["ttl"],
-            }),
-        )
+    def reserve_intent(self, req: dict) -> bool:
+        """Persiste la intención y reserva la recarga activa en UNA transacción condicional.
+
+        Devuelve False si otra solicitud ya tiene la reserva de esa cuenta en ese sitio: solo el
+        ganador llama a pey. No hay candados de Python; la exclusión la garantiza DynamoDB.
+        """
+        try:
+            self.db.transact_write_items(TransactItems=[
+                {"Put": {"TableName": self.table, "ConditionExpression": "attribute_not_exists(pk)",
+                         "Item": ser({"pk": f"REQ#{req['request_id']}", "sk": "META", **req})}},
+                {"Put": {"TableName": self.table, "ConditionExpression": "attribute_not_exists(pk)",
+                         "Item": ser({"pk": f"ACCT#{req['account']}", "sk": f"ACTIVE_REQ#{req['site_id']}",
+                                      "request_id": req["request_id"], "expires": req["expires"],
+                                      "ttl": req["ttl"]})}},
+            ])
+            return True
+        except self.db.exceptions.TransactionCanceledException:
+            return False
+
+    def get_active_pointer(self, account: str, site_id: str) -> dict | None:
+        return self._get(f"ACCT#{account}", f"ACTIVE_REQ#{site_id}")
 
     def get_active_request(self, account: str, site_id: str) -> dict | None:
         ptr = self._get(f"ACCT#{account}", f"ACTIVE_REQ#{site_id}")
@@ -274,12 +284,6 @@ class Store:
             return True
         except self.db.exceptions.ConditionalCheckFailedException:
             return False
-
-    def put_request(self, req: dict) -> None:
-        self.put_intent(req)
-        if req.get("transaction_id"):
-            self._put({"pk": f"PEYTX#{req['transaction_id']}", "sk": "META", "request_id": req["request_id"],
-                       "ttl": req["ttl"]}, "attribute_not_exists(pk)")
 
     def get_request(self, request_id: str) -> dict | None:
         return self._get(f"REQ#{request_id}", "META")
@@ -371,7 +375,9 @@ class Store:
             self.db.transact_write_items(TransactItems=[
                 {"Update": {"TableName": self.table, "Key": ser({"pk": f"PEYTX#{transaction_id}", "sk": "META"}),
                             "UpdateExpression": "SET credited = :t, credited_cents = :n, #src = :src",
-                            "ConditionExpression": "attribute_exists(pk) AND attribute_not_exists(credited)",
+                            "ConditionExpression": (
+                                "attribute_exists(pk) AND attribute_not_exists(credited) AND attribute_not_exists(held)"
+                            ),
                             "ExpressionAttributeNames": {"#src": "source"},
                             "ExpressionAttributeValues": vals(t=now, n=paid_cents, src=source)}},
                 {"Update": pocket_update},
@@ -386,6 +392,8 @@ class Store:
                                 paid="PAID", t=now, tx=transaction_id, n=paid_cents, src=source, late=late
                             )}},
                 {"Put": {"TableName": self.table, "Item": ser(mov_item)}},
+                {"Delete": {"TableName": self.table,
+                            "Key": ser({"pk": f"SITE#{req['site_id']}", "sk": f"REVIEW#{req['request_id']}"})}},
                 {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{req['site_id']}", "sk": "STATS"}),
                             "UpdateExpression": (
                                 "ADD topup_cents :c, topups :one, pending_balance_cents :c "
@@ -400,6 +408,120 @@ class Store:
             if len(reasons) > 1 and reasons[1] == "ConditionalCheckFailed" and reasons[0] != "ConditionalCheckFailed":
                 return CreditResult.BALANCE_CAP
             return CreditResult.DUPLICATE
+
+    # --- pagos confirmados retenidos por saldo máximo ---------------------
+    def hold_payment(self, req: dict, movement_id: str, *, transaction_id: str, paid_cents: int, source: str,
+                     tx_ref: str, tracking_ref: str = "", late: bool = False) -> bool:
+        """Registra un pago verificado que no cabe en el saldo máximo como obligación pendiente.
+
+        El dinero queda trazable: solicitud PAID_HELD, movimiento "held", contador en STATS,
+        entrada en la cola de revisión y un apuntador por cuenta para liberarlo después.
+        """
+        now = int(time.time())
+        held_item = {"pk": f"ACCT#{req['account']}", "sk": f"HELD#{req['site_id']}#{req['request_id']}",
+                     "request_id": req["request_id"], "site_id": req["site_id"], "transaction_id": transaction_id,
+                     "amount": paid_cents, "source": source, "tx_ref": tx_ref, "at": now}
+        mov_item = {"pk": f"SITE#{req['site_id']}", "sk": f"MOV#{now:010d}#{movement_id}", "type": "held",
+                    "kind": req["kind"], "amount": paid_cents, "source": source, "ref": tx_ref, "late": late,
+                    "at": now}
+        if tracking_ref:
+            mov_item["tracking_ref"] = tracking_ref
+        try:
+            self.db.transact_write_items(TransactItems=[
+                {"Update": {"TableName": self.table, "Key": ser({"pk": f"PEYTX#{transaction_id}", "sk": "META"}),
+                            "UpdateExpression": "SET held = :t, held_cents = :n",
+                            "ConditionExpression": (
+                                "attribute_exists(pk) AND attribute_not_exists(credited) AND attribute_not_exists(held)"
+                            ),
+                            "ExpressionAttributeValues": vals(t=now, n=paid_cents)}},
+                {"Update": {"TableName": self.table, "Key": ser({"pk": f"REQ#{req['request_id']}", "sk": "META"}),
+                            "UpdateExpression": (
+                                "SET #s = :held, held_at = :t, transaction_id = :tx, verified_cents = :n, "
+                                "verification_source = :src, review_reason = :rr, late_reconciled = :late"
+                            ),
+                            "ConditionExpression": "#s <> :paid AND #s <> :held",
+                            "ExpressionAttributeNames": {"#s": "status"},
+                            "ExpressionAttributeValues": vals(held="PAID_HELD", paid="PAID", t=now, tx=transaction_id,
+                                                              n=paid_cents, src=source, rr="balance_cap_exceeded",
+                                                              late=late)}},
+                {"Put": {"TableName": self.table, "Item": ser(held_item)}},
+                {"Put": {"TableName": self.table, "Item": ser(mov_item)}},
+                {"Put": {"TableName": self.table, "Item": ser({
+                    "pk": f"SITE#{req['site_id']}", "sk": f"REVIEW#{req['request_id']}",
+                    "request_id": req["request_id"], "status": "PAID_HELD", "reason": "balance_cap_exceeded",
+                    "amount": paid_cents, "kind": req["kind"], "at": now})}},
+                {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{req['site_id']}", "sk": "STATS"}),
+                            "UpdateExpression": "ADD held_cents :c, held_count :one",
+                            "ExpressionAttributeValues": vals(c=paid_cents, one=1)}},
+            ])
+        except self.db.exceptions.TransactionCanceledException:
+            return False
+        self.clear_active_request(req["account"], req["site_id"], req["request_id"])
+        return True
+
+    def held_for(self, account: str, site_id: str) -> list[dict]:
+        out = self.db.query(TableName=self.table, KeyConditionExpression="pk = :pk AND begins_with(sk, :p)",
+                            ExpressionAttributeValues=vals(pk=f"ACCT#{account}", p=f"HELD#{site_id}#"))
+        return [des(i) for i in out.get("Items", [])]
+
+    def release_held(self, account: str, held: dict, movement_id: str, max_balance: int | None) -> bool:
+        """Abona un pago retenido cuando ya cabe en el saldo máximo. Idempotente."""
+        now = int(time.time())
+        amount = int(held["amount"])
+        site_id = held["site_id"]
+        pocket_update: dict[str, Any] = {
+            "TableName": self.table, "Key": ser({"pk": f"ACCT#{account}", "sk": f"POCKET#{site_id}"}),
+            "UpdateExpression": "ADD balance :n SET site_id = :s",
+            "ExpressionAttributeValues": vals(n=amount, s=site_id),
+        }
+        if max_balance is not None:
+            pocket_update["ConditionExpression"] = "attribute_not_exists(balance) OR balance <= :room"
+            pocket_update["ExpressionAttributeValues"] = vals(n=amount, s=site_id, room=max_balance - amount)
+        try:
+            self.db.transact_write_items(TransactItems=[
+                {"Delete": {"TableName": self.table, "Key": ser({"pk": held["pk"], "sk": held["sk"]}),
+                            "ConditionExpression": "attribute_exists(pk)"}},
+                {"Update": {"TableName": self.table,
+                            "Key": ser({"pk": f"PEYTX#{held['transaction_id']}", "sk": "META"}),
+                            "UpdateExpression": "SET credited = :t, credited_cents = :n REMOVE held",
+                            "ConditionExpression": "attribute_exists(held) AND attribute_not_exists(credited)",
+                            "ExpressionAttributeValues": vals(t=now, n=amount)}},
+                {"Update": pocket_update},
+                {"Update": {"TableName": self.table, "Key": ser({"pk": f"REQ#{held['request_id']}", "sk": "META"}),
+                            "UpdateExpression": "SET #s = :paid, paid_at = :t",
+                            "ConditionExpression": "#s = :held",
+                            "ExpressionAttributeNames": {"#s": "status"},
+                            "ExpressionAttributeValues": vals(paid="PAID", held="PAID_HELD", t=now)}},
+                {"Put": {"TableName": self.table, "Item": ser({
+                    "pk": f"SITE#{site_id}", "sk": f"MOV#{now:010d}#{movement_id}", "type": "topup",
+                    "kind": "agent", "amount": amount, "charged": amount, "source": "held_release",
+                    "ref": held.get("tx_ref", ""), "late": True, "at": now})}},
+                {"Delete": {"TableName": self.table, "Key": ser({"pk": f"SITE#{site_id}", "sk": f"REVIEW#{held['request_id']}"})}},
+                {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{site_id}", "sk": "STATS"}),
+                            "UpdateExpression": (
+                                "ADD topup_cents :c, topups :one, pending_balance_cents :c, held_cents :neg, "
+                                "held_count :mone SET last_payment_at = :t, last_payment_ref = :ref, "
+                                "last_payment_source = :src"
+                            ),
+                            "ExpressionAttributeValues": vals(c=amount, one=1, neg=-amount, mone=-1, t=now,
+                                                              ref=held.get("tx_ref", ""), src="held_release")}},
+            ])
+            return True
+        except self.db.exceptions.TransactionCanceledException:
+            return False
+
+    # --- cola de revisión del editor --------------------------------------
+    def put_review(self, site_id: str, request_id: str, **fields: Any) -> None:
+        self._put({"pk": f"SITE#{site_id}", "sk": f"REVIEW#{request_id}", "request_id": request_id,
+                   "at": int(time.time()), **fields})
+
+    def delete_review(self, site_id: str, request_id: str) -> None:
+        self.db.delete_item(TableName=self.table, Key=ser({"pk": f"SITE#{site_id}", "sk": f"REVIEW#{request_id}"}))
+
+    def list_review(self, site_id: str, limit: int = 50) -> list[dict]:
+        out = self.db.query(TableName=self.table, KeyConditionExpression="pk = :pk AND begins_with(sk, :p)",
+                            ExpressionAttributeValues=vals(pk=f"SITE#{site_id}", p="REVIEW#"), Limit=limit)
+        return [des(i) for i in out.get("Items", [])]
 
     # --- antiabuso --------------------------------------------------------
     def take_push_slot(self, phone: str, hour: str, limit: int) -> bool:

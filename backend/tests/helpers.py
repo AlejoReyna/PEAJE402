@@ -55,3 +55,13 @@ def webhook_call(app, site, event, secret=WHSEC):
     headers = {"webhook-id": "msg_" + ts, "webhook-timestamp": ts,
                "webhook-signature": webhooks.sign(secret, "msg_" + ts, ts, raw)}
     return call(app, "POST", f"/webhooks/pey/{site['site_id']}", headers=headers, raw=raw)
+
+
+def pey_lookup_down(monkeypatch):
+    """Simula que GET /transaction/{id} de pey no responde: solo queda el webhook firmado."""
+    from peaje.pey import PeyError as _PeyError
+
+    def _down(self, api_key, transaction_id):
+        raise _PeyError("pey no respondió", ambiguous=True)
+
+    monkeypatch.setattr(MockPey, "get_transaction", _down)

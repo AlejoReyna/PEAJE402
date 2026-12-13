@@ -42,27 +42,27 @@ def test_agent_full_flow(app):
     # Sin bolsillo: el sitio debe responder 402
     status, out = charge(app, site, key)
     assert status == 200 and out == {"ok": False, "reason": "no_pocket", "balance": "0.00", "kind": "agent",
-                                     "pocket_topup": "50.00"}
+                                     "pocket_topup": "10.00"}
 
     req, view, tx = topup(app, site, agent)
-    assert MockPey.pushes[tx]["amount_cents"] == 5000 and MockPey.pushes[tx]["phone"] == "8112345678"
+    assert MockPey.pushes[tx]["amount_cents"] == 1000 and MockPey.pushes[tx]["phone"] == "8112345678"
     assert MockPey.pushes[tx]["api_key"] == "pey_test_key"  # la llave del dueño del sitio
-    assert view["status"] == "PAID" and view["balance"] == "50.00"
+    assert view["status"] == "PAID" and view["balance"] == "10.00"
 
     status, out = charge(app, site, key)
-    assert out["ok"] and out["charged"] == "5.00" and out["balance"] == "45.00"
+    assert out["ok"] and out["charged"] == "5.00" and out["balance"] == "5.00"
 
     # Releer es gratis y se registra en el panel del editor
     status, out = charge(app, site, key)
-    assert out["ok"] and out["charged"] == "0.00" and out["already_paid"] and out["balance"] == "45.00"
+    assert out["ok"] and out["charged"] == "0.00" and out["already_paid"] and out["balance"] == "5.00"
 
     status, me = call(app, "GET", "/agents/me", headers=bearer(agent))
-    assert me["pockets"][0]["balance"] == "45.00" and me["today_spent"] == "5.00" and me["phone"].endswith("5678")
+    assert me["pockets"][0]["balance"] == "5.00" and me["today_spent"] == "5.00" and me["phone"].endswith("5678")
 
     status, stats = signed(app, site, "GET", "/sites/me/stats")
     assert stats["agents"] == {"total": "5.00", "charges": 1, "rereads": 1}
-    assert stats["topups"] == {"total": "50.00", "count": 1}
-    assert stats["pending_balance"] == "45.00"
+    assert stats["topups"] == {"total": "10.00", "count": 1}
+    assert stats["pending_balance"] == "5.00"
     assert sorted(m["type"] for m in stats["recent"]) == ["charge", "reread", "topup"]
 
 
@@ -109,17 +109,20 @@ def test_bad_signature_rejected(app):
 def test_webhook_credits_once(app):
     site, agent = register(app), new_agent(app)
     req, view, tx = topup(app, site, agent, approve=False)
+    MockPey.approve(tx)  # el banco aprobó: pey confirma PAID en GET /transaction/{id}
     event = MockPey.webhook_payload(tx)
-    event["status"] = "PAID"
     status, out = webhook_call(app, site, event)
     assert status == 200 and out["credited"] is True
     status, out = webhook_call(app, site, event)
     assert out["credited"] is False
     status, view = call(app, "GET", f"/agents/request/{req['request_id']}", headers=bearer(agent))
-    assert view["status"] == "PAID" and view["balance"] == "50.00"
+    assert view["status"] == "PAID" and view["balance"] == "10.00"
 
 
-def test_webhook_rejects_bad_signature_and_mismatch(app):
+def test_webhook_rejects_bad_signature_and_mismatch(app, monkeypatch):
+    from helpers import pey_lookup_down
+
+    pey_lookup_down(monkeypatch)  # sin consulta a pey, el importe del evento decide
     site, agent = register(app), new_agent(app)
     _, _, tx = topup(app, site, agent, approve=False)
     event = MockPey.webhook_payload(tx)

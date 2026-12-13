@@ -18,6 +18,8 @@ ROUTES = [
     ("POST", "/sites/me"),
     ("GET", "/sites/me/stats"),
     ("GET", "/sites/me/diagnostics"),
+    ("GET", "/sites/me/review"),
+    ("POST", "/sites/me/review/{id}/reconcile"),
     ("POST", "/agents"),
     ("GET", "/agents/me"),
     ("POST", "/agents/grants"),

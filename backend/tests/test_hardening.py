@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from helpers import WHSEC, bearer, call, new_agent, register, signed, topup, webhook_call
+from helpers import WHSEC, bearer, call, new_agent, pey_lookup_down, register, signed, topup, webhook_call
 
 from peaje.pey import MockPey, PeyError, PushResult, Transaction
 from peaje.service import Service, Settings
@@ -21,21 +21,24 @@ def charge(app, site, key, post="101", price="5.00", **extra):
 
 
 @pytest.mark.parametrize("bad_amount", [None, "", "abc", -5, 0, "5.001", True])
-def test_webhook_never_credits_missing_or_unparseable_amount(app, bad_amount):
+def test_webhook_never_credits_missing_or_unparseable_amount(app, bad_amount, monkeypatch):
     site, agent = register(app), new_agent(app, pocket="10")
     req, _, tx = topup(app, site, agent, approve=False)
     event = MockPey.webhook_payload(tx)
+    pey_lookup_down(monkeypatch)  # solo el evento firmado: el importe del evento es lo único que hay
     event["status"] = "PAID"
     event["amount"] = bad_amount
     status, out = webhook_call(app, site, event)
     assert status == 200
     assert out["credited"] is False
-    assert out["status"] == "NEEDS_REVIEW"
+    # Un evento defectuoso deja nota de revisión pero no cierra la solicitud (un pago válido aún puede abonarse).
+    assert out["status"] == "PENDING"
     assert charge(app, site, agent["agent_key"], price="5.00")[1]["reason"] == "no_pocket"
 
 
-def test_webhook_rejects_wrong_currency_method_and_metadata(app):
+def test_webhook_rejects_wrong_currency_method_and_metadata(app, monkeypatch):
     site = register(app)
+    pey_lookup_down(monkeypatch)
     for idx, (field, bad_val) in enumerate([
         ("currency", "USD"),
         ("paymentMethod", "CARD"),
@@ -58,7 +61,8 @@ def test_webhook_rejects_wrong_currency_method_and_metadata(app):
     event["metadata"]["externalMetadata"]["peaje_site_id"] = "site_" + "0" * 28
     _, out = webhook_call(app, site, event)
     assert out["credited"] is False
-    assert out["status"] == "NEEDS_REVIEW"
+    assert out["status"] == "PENDING"
+    assert any(r["reason"] == "metadata_site_mismatch" for r in app.s.review_queue(app.s.store.get_site(site["site_id"]))["items"])
 
 
 def test_poll_never_credits_missing_amount_or_wrong_contract(app, service):
@@ -68,7 +72,7 @@ def test_poll_never_credits_missing_amount_or_wrong_contract(app, service):
     MockPey.pushes[tx]["status"] = "PAID"
     MockPey.pushes[tx]["amount_cents"] = None
     _, view = call(app, "GET", f"/agents/request/{req['request_id']}", headers=bearer(agent))
-    assert view["status"] == "NEEDS_REVIEW"
+    assert view["status"] == "PENDING"
     assert view["review_reason"] == "missing_or_invalid_amount"
     assert charge(app, site, agent["agent_key"], price="5.00")[1]["reason"] == "no_pocket"
 
@@ -381,7 +385,7 @@ def test_acceptance_accounting_table(app):
     assert stats["pending_balance"] == "0.00"
 
     _, diag = signed(app, site, "GET", "/sites/me/diagnostics")
-    assert diag["ok"] is True and diag["simulation"] is True and diag["last_payment"]["source"] == "webhook"
+    assert diag["ok"] is True and diag["simulation"] is True and diag["last_payment"]["source"] == "webhook+api"
     # Jamás exponer secretos en diagnóstico
     raw_diag = str(diag)
     assert site["site_secret"] not in raw_diag and "pey_test_key" not in raw_diag and WHSEC not in raw_diag
