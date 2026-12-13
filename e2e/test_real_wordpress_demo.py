@@ -28,6 +28,19 @@ from pathlib import Path
 
 import pytest
 
+
+def _demo_env(name: str) -> str:
+    """Lee credenciales sintéticas locales de .demo-state/demo.env (generadas por make demo)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env_file = Path(__file__).resolve().parents[1] / ".demo-state" / "demo.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG_PATH = ROOT / ".demo-state" / "catalog.json"
 DEMO_URL = "http://127.0.0.1:8400"
@@ -69,7 +82,13 @@ def _wpcli(*args: str) -> str:
         "docker", "compose", "-p", "peaje402-demo", "-f", str(ROOT / "docker-compose.demo.yml"),
         "run", "--rm", "--no-deps", "wpcli", "wp", *args,
     ]
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    env = dict(os.environ)
+    env_file = ROOT / ".demo-state" / "demo.env"
+    for line in env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []:
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            env.setdefault(k, v)
+    out = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
     return out.stdout.strip()
 
 
@@ -277,7 +296,7 @@ def test_wordpress_real_admin_panel_renders_without_secrets(catalog):
     opener.open(WP_URL + "/wp-login.php", timeout=10).read()
     form = urllib.parse.urlencode({
         "log": "editor_demo",
-        "pwd": os.environ.get("WP_DEMO_ADMIN_PASSWORD", "Peaje402DemoLocal!"),
+        "pwd": _demo_env("WP_DEMO_ADMIN_PASSWORD"),
         "wp-submit": "Log In",
         "redirect_to": WP_URL + "/wp-admin/admin.php?page=peaje402",
         "testcookie": "1",
@@ -295,4 +314,5 @@ def test_wordpress_real_admin_panel_renders_without_secrets(catalog):
     assert "Diagnóstico de conexión" in html_settings
     assert catalog["site_id"] in html_settings
     assert catalog["site_secret"] not in html_settings
-    assert "whsec_MfKQ9r8" not in html_settings
+    whsec = _demo_env("PEAJE_DEMO_WHSEC")
+    assert whsec and whsec not in html_settings and whsec[6:20] not in html_settings

@@ -2,6 +2,8 @@
 # Levanta todo el entorno local aislado de Peaje 402 (idempotente).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck disable=SC1091
+source scripts/demo-secrets.sh
 
 PROJECT="peaje402-demo"
 COMPOSE="docker compose -p ${PROJECT} -f docker-compose.demo.yml"
@@ -23,7 +25,9 @@ echo "1/4 Empaquetando dist/peaje-402.zip..."
 bash scripts/zip-plugin.sh
 
 echo "2/4 Levantando MariaDB, DynamoDB Local, backend y WordPress real..."
-${COMPOSE} up -d --build --wait
+BUILD_FLAG="--build"
+if [[ "${PEAJE402_NO_BUILD:-}" == "1" ]]; then BUILD_FLAG="--no-build"; fi  # imagen ya construida (redes con proxy)
+${COMPOSE} up -d ${BUILD_FLAG} --wait
 
 echo "3/4 Instalando dist/peaje-402.zip y sembrando artículos en WordPress real..."
 bash scripts/seed-wordpress.sh
@@ -37,7 +41,7 @@ fi
 
 nohup "$VENV_PY" -m demo.server --host 127.0.0.1 --port 8400 \
   --catalog "$(pwd)/.demo-state/catalog.json" \
-  --sim-control-token "${PEAJE402_SIM_TOKEN:-local_sim_token_peaje402}" \
+  --sim-control-token "${PEAJE402_SIM_TOKEN}" \
   >"$LOG_FILE" 2>&1 </dev/null &
 echo $! > "$PID_FILE"
 

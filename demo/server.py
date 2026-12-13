@@ -195,10 +195,12 @@ def main(argv=None):
     parser.add_argument("--host", default=os.environ.get("PEAJE402_DEMO_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PEAJE402_DEMO_PORT", "8400")))
     parser.add_argument("--catalog", default=os.environ.get("PEAJE402_CATALOG", str(ROOT / ".demo-state" / "catalog.json")))
-    parser.add_argument("--sim-control-token", default=os.environ.get("PEAJE402_SIM_TOKEN", "local_sim_token_peaje402"))
+    parser.add_argument("--sim-control-token", default=os.environ.get("PEAJE402_SIM_TOKEN", ""))
     parser.add_argument("--local-wp-admin-url", default=os.environ.get("PEAJE402_LOCAL_WP_ADMIN", "http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402"))
     args = parser.parse_args(argv)
 
+    if len(args.sim_control_token) < 16:
+        parser.error("falta --sim-control-token (o PEAJE402_SIM_TOKEN); usa make demo, que lo genera localmente")
     service = DemoService(Path(args.catalog), args.sim_control_token, local_wp_admin_url=args.local_wp_admin_url)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(service))
     print(f"Peaje 402 Demo lista en http://{args.host}:{args.port}/demo (Simulación · sin movimiento de dinero)", flush=True)

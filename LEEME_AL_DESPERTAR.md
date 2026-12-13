@@ -5,7 +5,7 @@
 - **Demo interactiva (jurado):** http://127.0.0.1:8400/demo
 - **WordPress real (blog *Crónica Regia*):** http://127.0.0.1:8401/
 - **Panel real del editor en WordPress:** http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402  
-  *(usuario local: `editor_demo` · contraseña local: `Peaje402DemoLocal!`)*
+  *(usuario local: `editor_demo` · la contraseña local sintética se genera en `.demo-state/demo.env` al correr `make demo`)*
 - **Comando único de arranque (si lo apagas o reinicias):** `make demo`  
   *(otros comandos: `make verify`, `make package`, `make demo-reset`, `make demo-stop`, `make preflight`)*
 - **Plugin ZIP instalable (v0.2.0):** `dist/peaje-402.zip`  

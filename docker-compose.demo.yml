@@ -2,6 +2,7 @@
 #   - MariaDB 11.4 (aislada)
 #   - Amazon DynamoDB Local (aislado)
 #   - Backend Python 3.12 de Peaje 402 (pey simulado, /dev/pey deshabilitado)
+#   - Credenciales: sintéticas, generadas por scripts/demo-secrets.sh en .demo-state/demo.env
 #   - WordPress 6.x real (Apache + PHP 8.3) con instalación limpia desde dist/peaje-402.zip
 # Todos los puertos publicados están restringidos estrictamente a 127.0.0.1 (loopback).
 
@@ -11,8 +12,8 @@ services:
     environment:
       MARIADB_DATABASE: ${WP_DB_NAME:-peaje402_wp}
       MARIADB_USER: ${WP_DB_USER:-peaje402}
-      MARIADB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
-      MARIADB_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:-peaje402_local_root}
+      MARIADB_PASSWORD: ${WP_DB_PASSWORD:?usa make demo (genera .demo-state/demo.env)}
+      MARIADB_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:?usa make demo (genera .demo-state/demo.env)}
     volumes:
       - peaje402_demo_db:/var/lib/mysql
     healthcheck:
@@ -40,9 +41,9 @@ services:
       PEAJE402_PUBLIC_URL: "http://127.0.0.1:8402"
       PEAJE402_DYNAMODB_ENDPOINT: "http://dynamodb:8000"
       PEAJE402_TABLE_NAME: "peaje402-demo-local"
-      PEAJE402_REGISTRATION_TOKEN: "${PEAJE402_REG_TOKEN:-local_reg_token_peaje402}"
+      PEAJE402_REGISTRATION_TOKEN: "${PEAJE402_REG_TOKEN:?usa make demo (genera .demo-state/demo.env)}"
       PEAJE402_DISABLE_DEV_PEY: "1"
-      PEAJE402_SIM_CONTROL_TOKEN: "${PEAJE402_SIM_TOKEN:-local_sim_token_peaje402}"
+      PEAJE402_SIM_CONTROL_TOKEN: "${PEAJE402_SIM_TOKEN:?usa make demo (genera .demo-state/demo.env)}"
     ports:
       - "127.0.0.1:8402:8402"
     depends_on:
@@ -59,7 +60,7 @@ services:
     environment:
       WORDPRESS_DB_HOST: db:3306
       WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
-      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:?usa make demo (genera .demo-state/demo.env)}
       WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
       WORDPRESS_CONFIG_EXTRA: |
         define( 'WP_ENVIRONMENT_TYPE', 'local' );
@@ -87,13 +88,12 @@ services:
     environment:
       WORDPRESS_DB_HOST: db:3306
       WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
-      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:?usa make demo (genera .demo-state/demo.env)}
       WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
     volumes:
       - peaje402_demo_wp:/var/www/html
       - ./dist:/opt/peaje-dist:ro
       - ./scripts:/opt/peaje-scripts:ro
-      - ./.demo-state:/opt/peaje-state
     depends_on:
       wordpress:
         condition: service_healthy

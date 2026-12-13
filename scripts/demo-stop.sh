@@ -2,6 +2,8 @@
 # Detiene el entorno local aislado de Peaje 402 sin eliminar volúmenes ajenos.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck disable=SC1091
+source scripts/demo-secrets.sh
 
 PID_FILE=".demo-state/demo-server.pid"
 if [[ -f "$PID_FILE" ]]; then

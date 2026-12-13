@@ -18,6 +18,19 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+
+def _demo_env(name: str) -> str:
+    """Lee credenciales sintéticas locales de .demo-state/demo.env (generadas por make demo)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env_file = Path(__file__).resolve().parents[1] / ".demo-state" / "demo.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence"
 DEMO_URL = "http://127.0.0.1:8400/demo"
@@ -143,7 +156,7 @@ def main() -> None:
 
         page3.goto(WP_URL + "/wp-login.php", wait_until="networkidle")
         page3.fill("#user_login", "editor_demo")
-        page3.fill("#user_pass", os.environ.get("WP_DEMO_ADMIN_PASSWORD", "Peaje402DemoLocal!"))
+        page3.fill("#user_pass", _demo_env("WP_DEMO_ADMIN_PASSWORD"))
         page3.click("#wp-submit")
         page3.wait_for_url("**/wp-admin/**", timeout=15000)
         page3.goto(WP_URL + "/wp-admin/admin.php?page=peaje402", wait_until="networkidle")

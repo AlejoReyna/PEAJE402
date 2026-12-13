@@ -8,7 +8,7 @@
  *    - Artículo A ($5.00): Ruta gastronómica y cultural en Barrio Antiguo este sábado
  *    - Artículo B ($5.00): Festival de cine independiente y café en Parque Fundidora
  *    - Artículo C ($8.00): Guía premium de senderismo y miradores en Chipinque con transporte privado
- * 4. Verifica que el sitio responde diagnóstico HTTP 200 y guarda el catálogo en /opt/peaje-state/catalog.json.
+ * 4. Verifica que el sitio responde diagnóstico HTTP 200 y entrega el catálogo al host por stdout.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -18,9 +18,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 $api_internal = getenv( 'PEAJE_WP_BACKEND_INTERNAL' ) ?: 'http://backend:8402';
 $api_public   = getenv( 'PEAJE_WP_BACKEND_PUBLIC' ) ?: 'http://127.0.0.1:8402';
-$reg_token    = getenv( 'PEAJE402_REG_TOKEN' ) ?: 'local_reg_token_peaje402';
-$wh_secret    = getenv( 'PEAJE_DEMO_WHSEC' ) ?: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';
-$state_path   = '/opt/peaje-state/catalog.json';
+$reg_token    = (string) getenv( 'PEAJE402_REG_TOKEN' );
+$wh_secret    = (string) getenv( 'PEAJE_DEMO_WHSEC' );
+if ( '' === $reg_token || 0 !== strpos( $wh_secret, 'whsec_' ) ) {
+	fwrite( STDERR, "Faltan credenciales sintéticas locales: ejecuta make demo (scripts/demo-secrets.sh).\n" );
+	exit( 1 );
+}
 
 // 1. Verificar si el sitio ya está conectado y alcanzable en el backend actual.
 $s         = Peaje402_Plugin::settings();
@@ -181,8 +184,7 @@ $state = array(
 	'articles'       => $catalog_articles,
 );
 
-@mkdir( dirname( $state_path ), 0700, true );
-file_put_contents( $state_path, wp_json_encode( $state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) . "\n" );
-@chmod( $state_path, 0600 );
+// El host guarda el catálogo con permisos 0600 (ver seed-wordpress.sh).
+echo 'PEAJE_CATALOG ' . base64_encode( wp_json_encode( $state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) . "\n" ) . "\n";
 
 echo "SEED_OK site_id={$s['site_id']} posts=" . count( $catalog_articles ) . "\n";

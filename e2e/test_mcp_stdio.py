@@ -15,9 +15,22 @@ from pathlib import Path
 
 import pytest
 
+
+def _demo_env(name: str) -> str:
+    """Lee credenciales sintéticas locales de .demo-state/demo.env (generadas por make demo)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env_file = Path(__file__).resolve().parents[1] / ".demo-state" / "demo.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG_PATH = ROOT / ".demo-state" / "catalog.json"
-SIM_TOKEN = os.environ.get("PEAJE402_SIM_TOKEN", "local_sim_token_peaje402")
+SIM_TOKEN = _demo_env("PEAJE402_SIM_TOKEN")
 
 
 def _http_json(method: str, url: str, body: dict | None = None, headers: dict | None = None):

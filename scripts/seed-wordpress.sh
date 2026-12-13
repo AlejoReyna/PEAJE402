@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.."
 PROJECT="peaje402-demo"
 COMPOSE="docker compose -p ${PROJECT} -f docker-compose.demo.yml"
 
-mkdir -p .demo-state
-chmod 777 .demo-state  # permite escribir catalog.json al contenedor wpcli (uid 33)
+# shellcheck disable=SC1091
+source scripts/demo-secrets.sh
 
 wpcli() {
   ${COMPOSE} run --rm --no-deps wpcli wp "$@"
@@ -19,7 +19,7 @@ if ! wpcli core is-installed >/dev/null 2>&1; then
     --url="http://127.0.0.1:8401" \
     --title="Crónica Regia · Demo Peaje 402" \
     --admin_user="editor_demo" \
-    --admin_password="${WP_DEMO_ADMIN_PASSWORD:-Peaje402DemoLocal!}" \
+    --admin_password="${WP_DEMO_ADMIN_PASSWORD}" \
     --admin_email="editor@cronica-regia.ejemplo" \
     --skip-email
 fi
@@ -45,12 +45,20 @@ wpcli plugin install /opt/peaje-dist/peaje-402.zip --force --activate
 
 # Conecta con el backend local y siembra los 3 artículos de Monterrey
 echo "Sembrando artículos editoriales y conectando el plugin al backend..."
-${COMPOSE} run --rm --no-deps \
+# El catálogo (con el secreto del sitio local) sale por stdout en una línea marcada y se guarda
+# aquí con permisos 0600; el contenedor ya no necesita escribir en una carpeta del host.
+SEED_OUT="$(${COMPOSE} run --rm --no-deps -T \
   -e PEAJE_WP_BACKEND_INTERNAL="http://backend:8402" \
   -e PEAJE_WP_BACKEND_PUBLIC="http://127.0.0.1:8402" \
-  -e PEAJE402_REG_TOKEN="${PEAJE402_REG_TOKEN:-local_reg_token_peaje402}" \
-  -e PEAJE_DEMO_WHSEC="${PEAJE_DEMO_WHSEC:-whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw}" \
-  wpcli wp eval-file /opt/peaje-scripts/seed-wordpress.php
-
-chmod 700 .demo-state
+  -e PEAJE402_REG_TOKEN \
+  -e PEAJE_DEMO_WHSEC \
+  wpcli wp eval-file /opt/peaje-scripts/seed-wordpress.php)"
+grep -v '^PEAJE_CATALOG ' <<<"${SEED_OUT}" || true
+CATALOG_B64="$(grep '^PEAJE_CATALOG ' <<<"${SEED_OUT}" | tail -1 | cut -d' ' -f2)"
+if [[ -z "${CATALOG_B64}" ]]; then
+  echo "ERROR: la siembra no devolvió el catálogo." >&2
+  exit 1
+fi
+( umask 077; python3 -c "import base64,sys; sys.stdout.write(base64.b64decode(sys.argv[1]).decode())" "${CATALOG_B64}" > .demo-state/catalog.json )
+chmod 600 .demo-state/catalog.json
 echo "WordPress real listo en http://127.0.0.1:8401/"

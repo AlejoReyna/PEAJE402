@@ -65,12 +65,12 @@ def _http_raw(method: str, url: str, headers: dict | None = None, timeout: float
         return exc.code, exc.read().decode("utf-8", "replace"), {k.lower(): v for k, v in exc.headers.items()}
 
 
-@dataclass
 def _is_local_catalog(catalog: dict) -> bool:
     hosts = {urllib.parse.urlsplit(catalog.get(k) or "").hostname or "" for k in ("wp_url", "api_public_url")}
     return all(h in ("127.0.0.1", "localhost", "::1") or "." not in h for h in hosts if h)
 
 
+@dataclass
 class DemoSession:
     session_id: str
     created_at: float
