@@ -873,6 +873,8 @@ class Service:
             webhooks.verify(secrets["webhook_secret"], headers, raw)
         except webhooks.WebhookError:
             raise ApiError(401, "bad_signature", "firma de webhook inválida") from None
+        # Solo una firma válida cuenta como "verificado" en el panel (distinto de "configurado").
+        self.store.note_stats(site["site_id"], last_webhook_at=int(time.time()))
 
         try:
             event = json.loads(raw)
@@ -1164,11 +1166,38 @@ class Service:
             "held": {"total": fmt(held_cents), "count": int(s.get("held_count", 0))},
             "review_count": len(self.store.list_review(site["site_id"])),
             "last_payment": last_payment,
+            "top_articles": [
+                {"post_id": str(r["sk"]).split("#", 1)[1], "title": r.get("title") or "",
+                 "total": fmt(int(r.get("cents", 0))), "charges": int(r.get("charges", 0)),
+                 "rereads": int(r.get("rereads", 0))}
+                for r in self.store.top_articles(site["site_id"], 5)
+            ],
+            "periods": self._periods(site["site_id"]),
             "recent": movements,
             "environment": self.settings.environment,
             "simulation": self.settings.is_simulation,
             "simulation_label": self.settings.simulation_label,
         }
+
+    def _periods(self, site_id: str, days: int = 7) -> dict:
+        """Últimos `days` días contra los `days` anteriores (día calendario CDMX)."""
+        now = time.time()
+        today = today_mx(now)
+        start_cur = today_mx(now - (days - 1) * 86400)
+        start_prev = today_mx(now - (2 * days - 1) * 86400)
+        rows = self.store.daily(site_id, start_prev)
+
+        def total(lo: str, hi: str) -> dict:
+            sel = [r for r in rows if lo <= str(r["sk"])[5:] <= hi]
+            return {
+                "codi_received": fmt(sum(int(r.get("topup_cents", 0)) for r in sel)),
+                "consumed": fmt(sum(int(r.get("cents", 0)) for r in sel)),
+                "charges": sum(int(r.get("charges", 0)) for r in sel),
+                "rereads": sum(int(r.get("rereads", 0)) for r in sel),
+            }
+
+        end_prev = today_mx(now - days * 86400)
+        return {"days": days, "current": total(start_cur, today), "previous": total(start_prev, end_prev)}
 
     def site_diagnostics(self, site: dict, secrets: dict) -> dict:
         s = self.store.stats(site["site_id"])
@@ -1190,4 +1219,8 @@ class Service:
             "webhook_configured": bool(secrets.get("webhook_secret")),
             "bank_account_configured": bool(site.get("bank_account_id")),
             "last_payment": last_payment,
+            "last_webhook_verified_at": int(s["last_webhook_at"]) if s.get("last_webhook_at") else None,
+            "last_request": ({"status": s["last_request_status"], "at": int(s.get("last_request_at", 0))}
+                             if s.get("last_request_status") else None),
+            "review_count": len(self.store.list_review(site["site_id"])),
         }

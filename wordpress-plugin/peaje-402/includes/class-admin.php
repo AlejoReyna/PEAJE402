@@ -21,6 +21,14 @@ class Peaje402_Admin {
 		add_action( 'admin_post_peaje402_disconnect', array( $this, 'disconnect' ) );
 		add_action( 'admin_post_peaje402_diagnose', array( $this, 'diagnose' ) );
 		add_action( 'admin_post_peaje402_prices', array( $this, 'save_prices' ) );
+		add_action( 'admin_post_peaje402_reconcile', array( $this, 'reconcile' ) );
+		foreach ( Peaje402_Plugin::post_types() as $type ) {
+			add_filter( 'bulk_actions-edit-' . $type, array( $this, 'bulk_actions' ) );
+			add_filter( 'handle_bulk_actions-edit-' . $type, array( $this, 'handle_bulk' ), 10, 3 );
+			add_filter( 'manage_' . $type . '_posts_columns', array( $this, 'price_column' ) );
+			add_action( 'manage_' . $type . '_posts_custom_column', array( $this, 'price_column_value' ), 10, 2 );
+		}
+		add_action( 'admin_notices', array( $this, 'bulk_notice' ) );
 		add_action( 'add_meta_boxes', array( $this, 'meta_box' ) );
 		add_action( 'save_post', array( $this, 'save_meta' ), 10, 2 );
 		add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
@@ -77,13 +85,13 @@ class Peaje402_Admin {
 		if ( 0 === strpos( $url, 'https://' ) ) {
 			return true;
 		}
-		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
-		if ( in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) ) {
-			return true;
-		}
+		$host      = (string) wp_parse_url( $url, PHP_URL_HOST );
 		$local_env = ( function_exists( 'wp_get_environment_type' ) && 'local' === wp_get_environment_type() )
 			|| ( defined( 'PEAJE402_ALLOW_LOCAL_HTTP' ) && PEAJE402_ALLOW_LOCAL_HTTP );
-		return $local_env && 0 === strpos( $url, 'http://' ) && false === strpos( $host, '.' );
+		if ( ! $local_env || 0 !== strpos( $url, 'http://' ) ) {
+			return false; // En producción solo HTTPS.
+		}
+		return in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) || false === strpos( $host, '.' );
 	}
 
 	private static function read_general( array $s ) {
@@ -214,6 +222,73 @@ class Peaje402_Admin {
 		$this->back( 'peaje402', 'Precios guardados.' );
 	}
 
+	public function reconcile() {
+		$this->guard( 'peaje402_reconcile' );
+		$req = self::post_text( 'request_id' );
+		$tx  = self::post_text( 'transaction_id' );
+		if ( '' !== $tx && ! preg_match( '/^[A-Za-z0-9_-]{6,40}$/', $tx ) ) {
+			$this->back( 'peaje402', 'El transactionId de pey no tiene un formato válido.', 'error' );
+		}
+		$res = Peaje402_Plugin::backend()->reconcile( $req, $tx );
+		if ( 200 !== $res['status'] ) {
+			$msg = isset( $res['data']['message'] ) ? (string) $res['data']['message'] : 'el backend no respondió';
+			$this->back( 'peaje402', 'No se pudo conciliar: ' . $msg . '. Nada se abonó.', 'error' );
+		}
+		$st = isset( $res['data']['status'] ) ? (string) $res['data']['status'] : '';
+		if ( 'PAID' === $st ) {
+			$this->back( 'peaje402', 'pey confirmó el pago y se abonó al bolsillo del agente.' );
+		}
+		$this->back( 'peaje402', 'pey aún no confirma ese pago (estado ' . $st . '). Nada se abonó; sigue en revisión.', 'warning' );
+	}
+
+	// ------------------------------------------------------------- lista de entradas
+
+	public function bulk_actions( $actions ) {
+		$actions['peaje402_default'] = 'Peaje 402: cobrar con precio general';
+		$actions['peaje402_free']    = 'Peaje 402: dejar gratis para agentes';
+		return $actions;
+	}
+
+	public function handle_bulk( $redirect, $action, $ids ) {
+		if ( ! in_array( $action, array( 'peaje402_default', 'peaje402_free' ), true ) ) {
+			return $redirect;
+		}
+		$done = 0;
+		foreach ( (array) $ids as $id ) {
+			$id = absint( $id );
+			if ( $id && current_user_can( 'edit_post', $id ) ) {
+				update_post_meta( $id, Peaje402_Plugin::PRICE_META, 'peaje402_free' === $action ? '0' : '' );
+				++$done;
+			}
+		}
+		return add_query_arg( 'peaje402_bulk', $done, $redirect );
+	}
+
+	public function bulk_notice() {
+		// phpcs:ignore WordPress.Security.NonceVerification -- solo muestra un conteo.
+		if ( isset( $_GET['peaje402_bulk'] ) ) {
+			printf( '<div class="notice notice-success is-dismissible"><p>Peaje 402: %d entradas actualizadas.</p></div>', absint( $_GET['peaje402_bulk'] ) );
+		}
+	}
+
+	public function price_column( $cols ) {
+		$cols['peaje402'] = 'Peaje 402';
+		return $cols;
+	}
+
+	public function price_column_value( $col, $post_id ) {
+		if ( 'peaje402' !== $col ) {
+			return;
+		}
+		$meta  = get_post_meta( $post_id, Peaje402_Plugin::PRICE_META, true );
+		$price = Peaje402_Plugin::price_for( $post_id );
+		if ( $price <= 0 ) {
+			echo 'Gratis';
+		} else {
+			echo esc_html( '$' . Peaje402_Money::fmt( $price ) . ( '' === $meta ? ' (general)' : ' (propio)' ) );
+		}
+	}
+
 	// ------------------------------------------------------------- páginas
 
 	public function settings_page() {
@@ -315,8 +390,85 @@ class Peaje402_Admin {
 		<?php
 	}
 
+
+	/** Cuenta artículos publicados que hoy cobran a agentes (precio > 0). */
+	private static function monetized_count() {
+		$ids   = get_posts( array( 'numberposts' => 200, 'post_type' => Peaje402_Plugin::post_types(), 'post_status' => 'publish', 'fields' => 'ids' ) );
+		$count = 0;
+		foreach ( $ids as $id ) {
+			if ( Peaje402_Plugin::price_for( $id ) > 0 ) {
+				++$count;
+			}
+		}
+		return array( $count, count( $ids ) );
+	}
+
+	private static function request_status_label( $status ) {
+		$map = array(
+			'INITIATING'        => array( 'Enviando push', 'pending' ),
+			'PENDING'           => array( 'Esperando aprobación en el banco', 'pending' ),
+			'AMBIGUOUS'         => array( 'Respuesta incierta de pey (en revisión, sin segundo push)', 'pending' ),
+			'ABANDONED'         => array( 'El agente dejó de esperar (un pago tardío se abona)', 'pending' ),
+			'PAID'              => array( 'Pagado y abonado', 'ok' ),
+			'PAID_HELD'         => array( 'Pagado y retenido por saldo máximo', 'pending' ),
+			'EXPIRED'           => array( 'Vencido sin pago', 'muted' ),
+			'AMBIGUOUS_EXPIRED' => array( 'Vencido en revisión', 'pending' ),
+			'REJECTED'          => array( 'Rechazado por el banco', 'muted' ),
+			'FAILED'            => array( 'No se pudo enviar el push', 'muted' ),
+			'AMOUNT_MISMATCH'   => array( 'Importe distinto (en revisión)', 'pending' ),
+		);
+		return isset( $map[ $status ] ) ? $map[ $status ] : array( $status, 'muted' );
+	}
+
+	/** Lista de puesta en marcha: distingue "configurado" de "verificado". */
+	private function render_setup_status( array $s, $diag_res = null ) {
+		$backend  = Peaje402_Plugin::backend( $s );
+		$health   = $backend->health();
+		$diag     = $diag_res ? $diag_res : $backend->diagnostics();
+		$reach    = 200 === $health['status'];
+		$signed   = 200 === $diag['status'];
+		$d        = $signed ? $diag['data'] : array();
+		$sim      = ! empty( $d['simulation'] );
+		list( $monetized, $published ) = self::monetized_count();
+		$rows = array();
+		$rows[] = array( 'Backend conectado', $reach && $signed ? 'ok' : 'bad',
+			$reach && $signed ? 'Responde y acepta la firma de este sitio' : ( $reach ? 'Responde, pero rechazó la firma del sitio' : 'Sin respuesta (HTTP ' . (int) $health['status'] . ')' ) );
+		$rows[] = array( 'Cuenta de pey configurada', $signed ? 'ok' : 'bad',
+			$signed ? 'Llave guardada cifrada en el backend' . ( ! empty( $d['bank_account_configured'] ) ? ' · cuenta bancaria elegida' : '' ) : 'Sin confirmar' );
+		$rows[] = array( 'Webhook configurado', ! empty( $d['webhook_configured'] ) ? 'ok' : 'pending',
+			! empty( $d['webhook_configured'] ) ? 'Secreto whsec_ guardado · URL ' . $s['webhook_url'] : 'Sin secreto: se acredita por consulta a pey' );
+		$verified_at = isset( $d['last_webhook_verified_at'] ) ? $d['last_webhook_verified_at'] : null;
+		$rows[] = array( 'Último webhook verificado', $verified_at ? 'ok' : 'pending',
+			$verified_at ? 'Firma válida recibida el ' . wp_date( 'j M Y H:i', (int) $verified_at ) : 'Aún no llega un webhook con firma válida (configurado ≠ verificado)' );
+		$rows[] = array( 'Modo', $sim ? 'pending' : 'ok', $sim ? 'Simulación · sin movimiento de dinero' : ( $signed ? 'Producción · cobros CoDi reales' : '—' ) );
+		$last = isset( $d['last_request'] ) ? $d['last_request'] : null;
+		if ( $last ) {
+			list( $label, $tone ) = self::request_status_label( (string) $last['status'] );
+			$rows[] = array( 'Última recarga', $tone, $label . ' · ' . wp_date( 'j M H:i', (int) $last['at'] ) );
+		} else {
+			$rows[] = array( 'Última recarga', 'muted', 'Aún no hay recargas' );
+		}
+		$rows[] = array( 'Artículos monetizados', $monetized ? 'ok' : 'pending', sprintf( '%d de %d publicados cobran a agentes', $monetized, $published ) );
+		if ( ! empty( $d['review_count'] ) ) {
+			$rows[] = array( 'Pagos en revisión', 'pending', sprintf( '%d por conciliar en el Panel', (int) $d['review_count'] ) );
+		}
+		$icons = array( 'ok' => '✓', 'bad' => '✕', 'pending' => '•', 'muted' => '–' );
+		?>
+		<div class="peaje402-card peaje402-status">
+			<h2>Puesta en marcha</h2>
+			<ul>
+			<?php foreach ( $rows as $r ) : ?>
+				<li class="peaje402-st-<?php echo esc_attr( $r[1] ); ?>"><span aria-hidden="true"><?php echo esc_html( $icons[ $r[1] ] ); ?></span>
+					<strong><?php echo esc_html( $r[0] ); ?></strong> <em><?php echo esc_html( $r[2] ); ?></em></li>
+			<?php endforeach; ?>
+			</ul>
+		</div>
+		<?php
+	}
+
 	private function connected( array $s ) {
 		$url = admin_url( 'admin-post.php' );
+		$this->render_setup_status( $s );
 		$this->render_diagnostics_box( $s );
 		?>
 		<div class="peaje402-card">
@@ -365,89 +517,166 @@ class Peaje402_Admin {
 		return $posts ? get_permalink( $posts[0] ) : home_url( '/' );
 	}
 
+	private static function delta( $cur, $prev ) {
+		$c = (float) $cur;
+		$p = (float) $prev;
+		if ( $p <= 0 ) {
+			return $c > 0 ? 'nuevo' : 'sin cambio';
+		}
+		$pct = round( ( $c - $p ) / $p * 100 );
+		return ( $pct >= 0 ? '+' : '' ) . $pct . '%';
+	}
+
 	public function dashboard_page() {
 		$s = Peaje402_Plugin::settings();
 		echo '<div class="wrap peaje402-admin"><h1>Peaje 402 · Panel del editor</h1>';
 		$this->notice();
 		$backend = Peaje402_Plugin::backend( $s );
 		if ( ! $backend->is_connected() ) {
-			echo '<p>Primero conecta tu sitio en <a href="' . esc_url( admin_url( 'admin.php?page=peaje402-settings' ) ) . '">Configuración</a>. Toma un minuto.</p></div>';
+			echo '<p>Primero conecta tu sitio en <a href="' . esc_url( admin_url( 'admin.php?page=peaje402-settings' ) ) . '">Configuración</a>. Son tres pasos.</p></div>';
 			return;
 		}
 		$res = $backend->stats();
 		if ( 200 !== $res['status'] ) {
 			echo '<div class="notice notice-error"><p>No pudimos leer tus números del backend (HTTP ' . (int) $res['status'] . ').</p></div>';
-		} else {
-			$d = $res['data'];
-			if ( ! empty( $d['simulation'] ) ) {
-				echo '<div class="notice notice-warning"><p><strong>' . esc_html( $d['simulation_label'] ) . '</strong></p></div>';
-			}
-			$rereads = isset( $d['agents']['rereads'] ) ? (int) $d['agents']['rereads'] : 0;
-			$pending = isset( $d['pending_balance'] ) ? (string) $d['pending_balance'] : '0.00';
-			?>
-			<div class="peaje402-cards">
-				<div class="peaje402-card">
-					<span>Recargas CoDi (ingreso bancario)</span>
-					<strong>$<?php echo esc_html( $d['topups']['total'] ); ?></strong>
-					<em><?php echo esc_html( $d['topups']['count'] ); ?> recargas confirmadas</em>
-				</div>
-				<div class="peaje402-card">
-					<span>Consumo de agentes</span>
-					<strong>$<?php echo esc_html( $d['agents']['total'] ); ?></strong>
-					<em><?php echo esc_html( $d['agents']['charges'] ); ?> lecturas cobradas · <?php echo esc_html( $rereads ); ?> relecturas gratis</em>
-				</div>
-				<div class="peaje402-card">
-					<span>Saldo pendiente de consumo</span>
-					<strong>$<?php echo esc_html( $pending ); ?></strong>
-					<em>En bolsillos de este sitio</em>
-				</div>
-				<div class="peaje402-card">
-					<span>Lectores humanos</span>
-					<strong>$<?php echo esc_html( $d['readers']['total'] ); ?></strong>
-					<em><?php echo 'bots' === $s['mode'] ? 'Lectura gratis para personas' : esc_html( $d['readers']['charges'] ) . ' artículos'; ?></em>
-				</div>
-			</div>
-			<p class="description">La recarga CoDi es el ingreso bancario del editor. Los consumos descuentan ese saldo prepagado; nunca se suman recargas y consumos como ingresos distintos.</p>
-			<h2>Últimos movimientos</h2>
-			<table class="widefat striped"><thead><tr><th>Cuándo</th><th>Movimiento</th><th>Quién</th><th>Monto</th><th>Referencia</th></tr></thead><tbody>
-			<?php if ( empty( $d['recent'] ) ) : ?>
-				<tr><td colspan="5">Aún no hay movimientos.</td></tr>
-			<?php endif; ?>
-			<?php foreach ( $d['recent'] as $m ) : ?>
-				<?php
-				if ( 'topup' === $m['type'] ) {
-					$label = 'Recarga CoDi' . ( ! empty( $m['late'] ) ? ' (conciliación tardía)' : '' );
-				} elseif ( 'reread' === $m['type'] ) {
-					$label = 'Relectura gratis: ' . ( $m['title'] ? $m['title'] : 'Artículo ' . $m['post_id'] );
-				} else {
-					$label = 'Lectura cobrada: ' . ( $m['title'] ? $m['title'] : 'Artículo ' . $m['post_id'] );
-				}
-				$ref_txt = ! empty( $m['ref'] ) ? $m['ref'] . ( ! empty( $m['source'] ) ? ' (' . $m['source'] . ')' : '' ) : '—';
-				?>
-				<tr>
-					<td><?php echo esc_html( wp_date( 'j M H:i', (int) $m['at'] ) ); ?></td>
-					<td><?php echo esc_html( $label ); ?></td>
-					<td><?php echo esc_html( 'agent' === $m['kind'] ? 'Agente' : 'Lector' ); ?></td>
-					<td>$<?php echo esc_html( $m['amount'] ); ?></td>
-					<td><code><?php echo esc_html( $ref_txt ); ?></code></td>
-				</tr>
-			<?php endforeach; ?>
-			</tbody></table>
-			<?php
+			echo '</div>';
+			return;
 		}
+		$d = $res['data'];
+		$g = function ( $path, $default = '0.00' ) use ( $d ) {
+			$cur = $d;
+			foreach ( explode( '.', $path ) as $k ) {
+				if ( ! is_array( $cur ) || ! array_key_exists( $k, $cur ) ) {
+					return $default;
+				}
+				$cur = $cur[ $k ];
+			}
+			return $cur;
+		};
+		if ( ! empty( $d['simulation'] ) ) {
+			echo '<div class="notice notice-warning peaje402-sim"><p><strong>' . esc_html( $d['simulation_label'] ) . '</strong> · todos los números de este panel vienen del simulador local.</p></div>';
+		}
+		$held_n = (int) $g( 'held.count', 0 );
+		$review = (int) $g( 'review_count', 0 );
+		?>
+		<div class="peaje402-cards">
+			<div class="peaje402-card peaje402-money"><span>Dinero CoDi recibido</span><strong>$<?php echo esc_html( $g( 'codi_received' ) ); ?></strong>
+				<em><?php echo esc_html( (int) $g( 'topups.count', 0 ) ); ?> recargas confirmadas por pey<?php echo $held_n ? esc_html( ' · ' . $held_n . ' retenida(s)' ) : ''; ?></em></div>
+			<div class="peaje402-card"><span>Saldo disponible de agentes</span><strong>$<?php echo esc_html( $g( 'pending_balance' ) ); ?></strong>
+				<em>Prepagado, aún sin consumir en tu sitio</em></div>
+			<div class="peaje402-card"><span>Consumido</span><strong>$<?php echo esc_html( $g( 'consumed' ) ); ?></strong>
+				<em><?php echo esc_html( (int) $g( 'agents.charges', 0 ) ); ?> lecturas de agentes · <?php echo esc_html( (int) $g( 'agents.rereads', 0 ) ); ?> relecturas gratis</em></div>
+			<div class="peaje402-card <?php echo ( $review || $held_n ) ? 'peaje402-attn' : ''; ?>"><span>Pendiente de conciliación</span><strong><?php echo esc_html( $review ); ?></strong>
+				<em><?php echo $review ? 'Revisa la tabla de abajo' : 'Nada por revisar'; ?><?php echo $held_n ? esc_html( ' · $' . $g( 'held.total' ) . ' retenido a favor de agentes' ) : ''; ?></em></div>
+		</div>
+		<p class="description">La recarga CoDi es el dinero que llega a tu CLABE. Cada lectura descuenta de ese saldo prepagado; por eso «recibido» y «consumido» nunca se suman como dos ingresos.</p>
+
+		<?php $cur = $g( 'periods.current', array() ); $prev = $g( 'periods.previous', array() ); ?>
+		<?php if ( $cur ) : ?>
+		<h2>Últimos <?php echo esc_html( (int) $g( 'periods.days', 7 ) ); ?> días contra los anteriores</h2>
+		<table class="widefat striped peaje402-compare"><thead><tr><th></th><th>Ahora</th><th>Antes</th><th>Cambio</th></tr></thead><tbody>
+			<tr><th>Dinero CoDi recibido</th><td>$<?php echo esc_html( $cur['codi_received'] ); ?></td><td>$<?php echo esc_html( $prev['codi_received'] ); ?></td><td><?php echo esc_html( self::delta( $cur['codi_received'], $prev['codi_received'] ) ); ?></td></tr>
+			<tr><th>Consumido</th><td>$<?php echo esc_html( $cur['consumed'] ); ?></td><td>$<?php echo esc_html( $prev['consumed'] ); ?></td><td><?php echo esc_html( self::delta( $cur['consumed'], $prev['consumed'] ) ); ?></td></tr>
+			<tr><th>Lecturas de agentes</th><td><?php echo esc_html( $cur['charges'] ); ?></td><td><?php echo esc_html( $prev['charges'] ); ?></td><td><?php echo esc_html( self::delta( $cur['charges'], $prev['charges'] ) ); ?></td></tr>
+			<tr><th>Relecturas gratis</th><td><?php echo esc_html( $cur['rereads'] ); ?></td><td><?php echo esc_html( $prev['rereads'] ); ?></td><td><?php echo esc_html( self::delta( $cur['rereads'], $prev['rereads'] ) ); ?></td></tr>
+		</tbody></table>
+		<?php endif; ?>
+
+		<h2>Artículos que más leen los agentes</h2>
+		<table class="widefat striped"><thead><tr><th>Artículo</th><th>Consumo</th><th>Lecturas</th><th>Relecturas gratis</th></tr></thead><tbody>
+		<?php $top = (array) $g( 'top_articles', array() ); ?>
+		<?php if ( ! $top ) : ?><tr><td colspan="4">Aún no hay lecturas de agentes.</td></tr><?php endif; ?>
+		<?php foreach ( $top as $t ) : ?>
+			<?php $pid = absint( $t['post_id'] ); $title = $t['title'] ? $t['title'] : ( $pid ? get_the_title( $pid ) : 'Artículo ' . $t['post_id'] ); ?>
+			<tr><td><?php echo $pid && current_user_can( 'edit_post', $pid ) ? '<a href="' . esc_url( get_edit_post_link( $pid ) ) . '">' . esc_html( $title ) . '</a>' : esc_html( $title ); ?></td>
+				<td>$<?php echo esc_html( $t['total'] ); ?></td><td><?php echo esc_html( $t['charges'] ); ?></td><td><?php echo esc_html( $t['rereads'] ); ?></td></tr>
+		<?php endforeach; ?>
+		</tbody></table>
+
+		<?php $this->render_review_queue( $backend ); ?>
+
+		<h2>Últimos movimientos</h2>
+		<table class="widefat striped"><thead><tr><th>Cuándo</th><th>Movimiento</th><th>Quién</th><th>Monto</th><th>Referencia</th></tr></thead><tbody>
+		<?php if ( empty( $d['recent'] ) ) : ?>
+			<tr><td colspan="5">Aún no hay movimientos.</td></tr>
+		<?php endif; ?>
+		<?php foreach ( (array) $g( 'recent', array() ) as $m ) : ?>
+			<?php
+			$what = $m['title'] ? $m['title'] : 'Artículo ' . $m['post_id'];
+			if ( 'topup' === $m['type'] ) {
+				$label = 'Recarga CoDi recibida' . ( ! empty( $m['late'] ) ? ' (conciliación tardía)' : '' );
+			} elseif ( 'held' === $m['type'] ) {
+				$label = 'Recarga CoDi recibida y retenida (no cabía en el saldo máximo)';
+			} elseif ( 'reread' === $m['type'] ) {
+				$label = 'Relectura gratis: ' . $what;
+			} else {
+				$label = 'Lectura cobrada: ' . $what;
+			}
+			// La identidad del agente se verifica con su pase firmado por el backend; el user agent solo es declarado.
+			$who     = 'agent' === $m['kind'] ? 'Agente (identidad verificada por pase)' : 'Lector';
+			$ref_txt = ! empty( $m['ref'] ) ? $m['ref'] . ( ! empty( $m['source'] ) ? ' (' . $m['source'] . ')' : '' ) : '—';
+			?>
+			<tr>
+				<td><?php echo esc_html( wp_date( 'j M H:i', (int) $m['at'] ) ); ?></td>
+				<td><?php echo esc_html( $label ); ?></td>
+				<td><?php echo esc_html( $who ); ?></td>
+				<td><?php echo esc_html( ( in_array( $m['type'], array( 'topup', 'held' ), true ) ? '+' : '−' ) . '$' . $m['amount'] ); ?></td>
+				<td><code><?php echo esc_html( $ref_txt ); ?></code></td>
+			</tr>
+		<?php endforeach; ?>
+		</tbody></table>
+		<p class="description">«Verificada por pase»: el agente pagó con un pase de un solo sitio emitido por el backend. Quién dice ser (su user agent) es solo declarado; la detección de bots es heurística y cooperativa.</p>
+		<?php
 		$posts = get_posts( array( 'numberposts' => 20, 'post_type' => Peaje402_Plugin::post_types(), 'post_status' => 'publish' ) );
 		?>
 		<h2>Precio por artículo</h2>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="peaje402_prices"><?php wp_nonce_field( 'peaje402_prices' ); ?>
-			<table class="widefat striped"><thead><tr><th>Artículo</th><th>Precio (vacío = $<?php echo esc_html( Peaje402_Money::fmt( $s['price_cents'] ) ); ?>, 0 = gratis)</th></tr></thead><tbody>
+			<table class="widefat striped"><thead><tr><th>Artículo</th><th>Precio (vacío = general $<?php echo esc_html( Peaje402_Money::fmt( $s['price_cents'] ) ); ?>, 0 = gratis)</th></tr></thead><tbody>
 			<?php foreach ( $posts as $p ) : ?>
+				<?php if ( ! current_user_can( 'edit_post', $p->ID ) ) { continue; } ?>
 				<tr><td><a href="<?php echo esc_url( get_edit_post_link( $p->ID ) ); ?>"><?php echo esc_html( get_the_title( $p ) ); ?></a></td>
-					<td>$ <input type="text" class="small-text" name="prices[<?php echo esc_attr( $p->ID ); ?>]" value="<?php echo esc_attr( get_post_meta( $p->ID, Peaje402_Plugin::PRICE_META, true ) ); ?>"></td></tr>
+					<td>$ <input type="text" class="small-text" inputmode="decimal" aria-label="<?php echo esc_attr( 'Precio de ' . get_the_title( $p ) ); ?>" name="prices[<?php echo esc_attr( $p->ID ); ?>]" value="<?php echo esc_attr( get_post_meta( $p->ID, Peaje402_Plugin::PRICE_META, true ) ); ?>"></td></tr>
 			<?php endforeach; ?>
 			</tbody></table>
 			<?php submit_button( 'Guardar precios' ); ?>
 		</form></div>
+		<?php
+	}
+
+	private function render_review_queue( Peaje402_Backend $backend ) {
+		$res   = $backend->review();
+		$items = ( 200 === $res['status'] && ! empty( $res['data']['items'] ) ) ? $res['data']['items'] : array();
+		?>
+		<h2>Pagos en revisión</h2>
+		<p class="description">Aquí aparece el dinero que pudo haber llegado sin abonarse: respuestas inciertas de pey, importes distintos o pagos retenidos por el saldo máximo. Conciliar vuelve a preguntarle a pey; nada se abona sin que pey confirme el pago exacto en MXN por CoDi.</p>
+		<table class="widefat striped"><thead><tr><th>Cuándo</th><th>Estado</th><th>Motivo</th><th>Monto</th><th>Referencias</th><th>Acción</th></tr></thead><tbody>
+		<?php if ( ! $items ) : ?><tr><td colspan="6">Nada por revisar.</td></tr><?php endif; ?>
+		<?php foreach ( $items as $it ) : ?>
+			<?php list( $label ) = self::request_status_label( (string) $it['status'] ); ?>
+			<tr>
+				<td><?php echo esc_html( wp_date( 'j M H:i', (int) $it['at'] ) ); ?></td>
+				<td><?php echo esc_html( $label ); ?></td>
+				<td><code><?php echo esc_html( (string) $it['reason'] ); ?></code></td>
+				<td>$<?php echo esc_html( $it['amount'] ); ?><?php echo isset( $it['observed'] ) && null !== $it['observed'] ? esc_html( ' (pey informó $' . $it['observed'] . ')' ) : ''; ?></td>
+				<td><code><?php echo esc_html( $it['request_ref'] . ' · ' . ( $it['tx_ref'] ? $it['tx_ref'] : 'sin transacción' ) ); ?></code></td>
+				<td>
+					<?php if ( 'PAID_HELD' !== $it['status'] ) : ?>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="peaje402-inline">
+						<input type="hidden" name="action" value="peaje402_reconcile"><?php wp_nonce_field( 'peaje402_reconcile' ); ?>
+						<input type="hidden" name="request_id" value="<?php echo esc_attr( $it['request_id'] ); ?>">
+						<?php if ( ! $it['tx_ref'] ) : ?>
+							<input type="text" name="transaction_id" class="regular-text" placeholder="transactionId de tu tablero de pey (opcional)" aria-label="transactionId de pey">
+						<?php endif; ?>
+						<button class="button">Conciliar con pey</button>
+					</form>
+					<?php else : ?>
+						Se abona solo cuando el agente tenga espacio.
+					<?php endif; ?>
+				</td>
+			</tr>
+		<?php endforeach; ?>
+		</tbody></table>
 		<?php
 	}
 
@@ -460,12 +689,28 @@ class Peaje402_Admin {
 	}
 
 	public function render_meta_box( $post ) {
-		$s = Peaje402_Plugin::settings();
+		$s     = Peaje402_Plugin::settings();
+		$meta  = (string) get_post_meta( $post->ID, Peaje402_Plugin::PRICE_META, true );
+		$mode  = '' === $meta ? 'general' : ( '0' === $meta || '0.00' === $meta ? 'free' : 'custom' );
+		$price = Peaje402_Plugin::price_for( $post->ID );
 		wp_nonce_field( 'peaje402_meta', 'peaje402_meta_nonce' );
 		?>
-		<p><label for="peaje402-price">Precio para agentes (MXN)</label><br>
-		$ <input id="peaje402-price" name="peaje402_price" type="text" class="small-text" value="<?php echo esc_attr( get_post_meta( $post->ID, Peaje402_Plugin::PRICE_META, true ) ); ?>" placeholder="<?php echo esc_attr( Peaje402_Money::fmt( $s['price_cents'] ) ); ?>"></p>
-		<p class="description">Vacío usa el precio general. 0 lo deja gratis. Las personas leen gratis cuando el modo es "Solo agentes".</p>
+		<fieldset class="peaje402-meta">
+			<legend class="screen-reader-text">Precio para agentes</legend>
+			<label><input type="radio" name="peaje402_mode" value="general" <?php checked( $mode, 'general' ); ?>> Precio general ($<?php echo esc_html( Peaje402_Money::fmt( $s['price_cents'] ) ); ?> MXN)</label><br>
+			<label><input type="radio" name="peaje402_mode" value="custom" <?php checked( $mode, 'custom' ); ?>> Precio propio:</label>
+			$ <input id="peaje402-price" name="peaje402_price" type="text" inputmode="decimal" class="small-text" aria-label="Precio propio en MXN" value="<?php echo esc_attr( 'custom' === $mode ? $meta : '' ); ?>" placeholder="<?php echo esc_attr( Peaje402_Money::fmt( $s['price_cents'] ) ); ?>"><br>
+			<label><input type="radio" name="peaje402_mode" value="free" <?php checked( $mode, 'free' ); ?>> Gratis para agentes</label>
+		</fieldset>
+		<p class="description">Las personas leen gratis cuando el modo es «Solo agentes».</p>
+		<?php if ( 'publish' === $post->post_status ) : ?>
+		<details class="peaje402-preview"><summary>Vista previa: persona y agente</summary>
+			<p><strong>Persona:</strong> ve el artículo completo, gratis. <a href="<?php echo esc_url( get_permalink( $post ) ); ?>" target="_blank" rel="noopener">Abrir</a></p>
+			<p><strong>Agente sin pase:</strong> recibe <code>HTTP 402</code> por $<?php echo esc_html( Peaje402_Money::fmt( $price ) ); ?> MXN<?php echo $price <= 0 ? ' (gratis: recibe el artículo)' : ''; ?> y solo este resumen:</p>
+			<blockquote><?php echo esc_html( Peaje402_Markdown::summary( wp_strip_all_tags( $post->post_content ) ) ?: '(el artículo es corto: no se adelanta texto)' ); ?></blockquote>
+			<p><strong>Agente con pase y saldo:</strong> recibe el Markdown completo y se cobra una sola vez; releer es gratis.</p>
+		</details>
+		<?php endif; ?>
 		<?php
 	}
 
@@ -474,7 +719,13 @@ class Peaje402_Admin {
 			|| ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) || ! current_user_can( 'edit_post', $post_id ) ) {
 			return;
 		}
+		$mode  = isset( $_POST['peaje402_mode'] ) ? sanitize_key( wp_unslash( $_POST['peaje402_mode'] ) ) : 'custom';
 		$value = isset( $_POST['peaje402_price'] ) ? sanitize_text_field( wp_unslash( $_POST['peaje402_price'] ) ) : '';
+		if ( 'general' === $mode ) {
+			$value = '';
+		} elseif ( 'free' === $mode ) {
+			$value = '0';
+		}
 		update_post_meta( $post_id, Peaje402_Plugin::PRICE_META, Peaje402_Plugin::sanitize_price( $value ) );
 	}
 }

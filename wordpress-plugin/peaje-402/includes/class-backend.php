@@ -118,6 +118,21 @@ class Peaje402_Backend {
 		return $this->signed( 'GET', '/sites/me/stats', null );
 	}
 
+	public function review() {
+		return $this->signed( 'GET', '/sites/me/review', null );
+	}
+
+	public function reconcile( $request_id, $transaction_id = '' ) {
+		if ( ! preg_match( '/^req_[0-9a-f]{28}$/', (string) $request_id ) ) {
+			return array( 'status' => 400, 'data' => array() );
+		}
+		$body = array();
+		if ( '' !== (string) $transaction_id ) {
+			$body['transaction_id'] = (string) $transaction_id;
+		}
+		return $this->signed( 'POST', '/sites/me/review/' . $request_id . '/reconcile', $body );
+	}
+
 	public function update_site( array $fields ) {
 		return $this->signed( 'POST', '/sites/me', $fields );
 	}

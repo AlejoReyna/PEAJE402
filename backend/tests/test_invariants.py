@@ -222,3 +222,35 @@ def test_concurrent_charges_never_go_negative_or_double_charge(local_ddb):  # no
     assert svc.store.get_pocket(account, site["site_id"]) == 0
     stats = svc.store.stats(site["site_id"])
     assert int(stats["agent_cents"]) == 1000 and int(stats["pending_balance_cents"]) == 0
+
+
+def test_panel_top_articles_periods_and_last_status(app):
+    """El panel distingue webhook configurado de verificado y arma top de artículos y comparación de 7 días."""
+    site = register(app, name="Crónica Regia")
+    agent = new_agent(app)
+    key = agent["agent_key"]
+    _, diag0 = signed(app, site, "GET", "/sites/me/diagnostics")
+    assert diag0["webhook_configured"] is True and diag0["last_webhook_verified_at"] is None
+    assert diag0["last_request"] is None
+    topup(app, site, agent)
+    charge(app, site, key, post="A")
+    charge(app, site, key, post="A")
+    charge(app, site, key, post="B")
+    stats = _stats(app, site)
+    top = {t["post_id"]: t for t in stats["top_articles"]}
+    assert top["A"]["total"] == "5.00" and top["A"]["charges"] == 1 and top["A"]["rereads"] == 1
+    assert top["B"]["charges"] == 1
+    assert stats["periods"]["current"] == {"codi_received": "10.00", "consumed": "10.00", "charges": 2, "rereads": 1}
+    assert stats["periods"]["previous"]["codi_received"] == "0.00"
+    _, diag = signed(app, site, "GET", "/sites/me/diagnostics")
+    assert diag["last_request"]["status"] == "PAID"
+
+
+def test_only_valid_signature_marks_webhook_verified(app):
+    site, agent = register(app), new_agent(app)
+    _, _, tx = topup(app, site, agent, approve=False)
+    MockPey.approve(tx)
+    webhook_call(app, site, MockPey.webhook_payload(tx), secret="whsec_" + "QUJD" * 8)
+    assert signed(app, site, "GET", "/sites/me/diagnostics")[1]["last_webhook_verified_at"] is None
+    webhook_call(app, site, MockPey.webhook_payload(tx))
+    assert signed(app, site, "GET", "/sites/me/diagnostics")[1]["last_webhook_verified_at"] is not None

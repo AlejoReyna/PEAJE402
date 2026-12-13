@@ -305,13 +305,18 @@ def test_wordpress_real_admin_panel_renders_without_secrets(catalog):
     html_panel = resp.read().decode("utf-8", "replace")
     assert "Panel del editor" in html_panel
     assert "Simulación · sin movimiento de dinero" in html_panel
-    assert "Recargas CoDi (ingreso bancario)" in html_panel
-    assert "Saldo pendiente de consumo" in html_panel
+    for label in ("Dinero CoDi recibido", "Saldo disponible de agentes", "Consumido", "Pendiente de conciliación",
+                  "Artículos que más leen los agentes", "Pagos en revisión", "Últimos movimientos",
+                  "contra los anteriores", "identidad verificada por pase"):
+        assert label in html_panel, label
     assert catalog["site_secret"] not in html_panel
     assert "sk_sim_cronica_regia_demo" not in html_panel
 
     html_settings = opener.open(WP_URL + "/wp-admin/admin.php?page=peaje402-settings", timeout=15).read().decode("utf-8", "replace")
     assert "Diagnóstico de conexión" in html_settings
+    for label in ("Puesta en marcha", "Backend conectado", "Webhook configurado", "Último webhook verificado",
+                  "Artículos monetizados", "Última recarga"):
+        assert label in html_settings, label
     assert catalog["site_id"] in html_settings
     assert catalog["site_secret"] not in html_settings
     whsec = _demo_env("PEAJE_DEMO_WHSEC")

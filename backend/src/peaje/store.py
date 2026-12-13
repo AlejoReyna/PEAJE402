@@ -40,6 +40,27 @@ def des(item: dict) -> dict[str, Any]:
     return out
 
 
+def mx_day(now: int | None = None) -> str:
+    """Día calendario en CDMX (UTC-6, sin horario de verano)."""
+    return time.strftime("%Y-%m-%d", time.gmtime((now or time.time()) - 6 * 3600))
+
+
+def _activity_updates(table: str, site_id: str, day: str, post_id: str | None, *, title: str = "",
+                      cents: int = 0, charges: int = 0, rereads: int = 0, topup_cents: int = 0,
+                      topups: int = 0) -> list[dict]:
+    """Contadores por artículo y por día (para top de artículos y comparación temporal del panel)."""
+    out = [{"Update": {
+        "TableName": table, "Key": ser({"pk": f"SITE#{site_id}", "sk": f"SDAY#{day}"}),
+        "UpdateExpression": "ADD cents :c, charges :ch, rereads :rr, topup_cents :tc, topups :tp",
+        "ExpressionAttributeValues": vals(c=cents, ch=charges, rr=rereads, tc=topup_cents, tp=topups)}}]
+    if post_id:
+        out.append({"Update": {
+            "TableName": table, "Key": ser({"pk": f"SITE#{site_id}", "sk": f"ART#{post_id}"}),
+            "UpdateExpression": "ADD cents :c, charges :ch, rereads :rr SET title = :t",
+            "ExpressionAttributeValues": vals(c=cents, ch=charges, rr=rereads, t=(title or "")[:120])}})
+    return out
+
+
 def vals(**kwargs) -> dict:
     return {f":{k}": _ser.serialize(v) for k, v in kwargs.items()}
 
@@ -157,6 +178,7 @@ class Store:
             {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{site_id}", "sk": "STATS"}),
                         "UpdateExpression": f"ADD {count_field} :one",
                         "ExpressionAttributeValues": vals(one=1)}},
+            *_activity_updates(self.table, site_id, mx_day(now), post_id, title=title, rereads=1),
         ])
 
     def charge(self, *, site_id: str, account: str, kind: str, post_id: str, price: int,
@@ -195,6 +217,7 @@ class Store:
             "TableName": self.table, "Key": ser({"pk": f"SITE#{site_id}", "sk": "STATS"}),
             "UpdateExpression": f"ADD {stat_field} :p, {count_field} :one, pending_balance_cents :neg",
             "ExpressionAttributeValues": vals(p=price, one=1, neg=-price)}})
+        items.extend(_activity_updates(self.table, site_id, day, post_id, title=title, cents=price, charges=1))
         try:
             self.db.transact_write_items(TransactItems=items)
             return ChargeResult.CHARGED
@@ -232,9 +255,11 @@ class Store:
                                       "request_id": req["request_id"], "expires": req["expires"],
                                       "ttl": req["ttl"]})}},
             ])
-            return True
         except self.db.exceptions.TransactionCanceledException:
             return False
+        self.note_stats(req["site_id"], last_request_status=req.get("status", "INITIATING"),
+                        last_request_at=int(time.time()))
+        return True
 
     def get_active_pointer(self, account: str, site_id: str) -> dict | None:
         return self._get(f"ACCT#{account}", f"ACTIVE_REQ#{site_id}")
@@ -280,10 +305,13 @@ class Store:
             "ExpressionAttributeValues": vals(**eav, init="INITIATING", amb="AMBIGUOUS", pend="PENDING", exp="EXPIRED"),
         }
         try:
-            self.db.update_item(**kwargs)
-            return True
+            out = self.db.update_item(**kwargs, ReturnValues="ALL_NEW")
         except self.db.exceptions.ConditionalCheckFailedException:
             return False
+        site_id = des(out.get("Attributes", {})).get("site_id") if out.get("Attributes") else None
+        if site_id and new_status:
+            self.note_stats(site_id, last_request_status=new_status, last_request_at=int(time.time()))
+        return True
 
     def get_request(self, request_id: str) -> dict | None:
         return self._get(f"REQ#{request_id}", "META")
@@ -310,17 +338,35 @@ class Store:
                 eav[f"x{idx}"] = v
                 sets.append(f"#x{idx} = :x{idx}")
         try:
-            self.db.update_item(
+            out = self.db.update_item(
                 TableName=self.table,
                 Key=ser({"pk": f"REQ#{request_id}", "sk": "META"}),
                 UpdateExpression="SET " + ", ".join(sets),
                 ConditionExpression=" OR ".join(cond_parts),
                 ExpressionAttributeNames=ean,
                 ExpressionAttributeValues=vals(**eav),
+                ReturnValues="ALL_NEW",
             )
-            return True
         except self.db.exceptions.ConditionalCheckFailedException:
             return False
+        site_id = des(out.get("Attributes", {})).get("site_id") if out.get("Attributes") else None
+        if site_id:
+            self.note_stats(site_id, last_request_status=status, last_request_at=int(time.time()))
+        return True
+
+    def note_stats(self, site_id: str, **fields: Any) -> None:
+        """Datos informativos del panel (no contables): último estado de recarga, último webhook verificado."""
+        if not fields:
+            return
+        names = {f"#n{i}": k for i, k in enumerate(fields)}
+        values = {f"v{i}": v for i, v in enumerate(fields.values())}
+        self.db.update_item(
+            TableName=self.table,
+            Key=ser({"pk": f"SITE#{site_id}", "sk": "STATS"}),
+            UpdateExpression="SET " + ", ".join(f"#n{i} = :v{i}" for i in range(len(fields))),
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=vals(**values),
+        )
 
     def claim_reader_key(self, request_id: str) -> str | None:
         """Entrega la llave de lector una sola vez y la borra de la solicitud."""
@@ -397,9 +443,12 @@ class Store:
                 {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{req['site_id']}", "sk": "STATS"}),
                             "UpdateExpression": (
                                 "ADD topup_cents :c, topups :one, pending_balance_cents :c "
-                                "SET last_payment_at = :t, last_payment_ref = :ref, last_payment_source = :src"
+                                "SET last_payment_at = :t, last_payment_ref = :ref, last_payment_source = :src, "
+                                "last_request_status = :lrs, last_request_at = :t"
                             ),
-                            "ExpressionAttributeValues": vals(c=paid_cents, one=1, t=now, ref=tx_ref, src=source)}},
+                            "ExpressionAttributeValues": vals(c=paid_cents, one=1, t=now, ref=tx_ref, src=source,
+                                                              lrs="PAID")}},
+                *_activity_updates(self.table, req["site_id"], mx_day(now), None, topup_cents=paid_cents, topups=1),
             ])
             self.clear_active_request(req["account"], req["site_id"], req["request_id"])
             return CreditResult.CREDITED
@@ -451,8 +500,11 @@ class Store:
                     "request_id": req["request_id"], "status": "PAID_HELD", "reason": "balance_cap_exceeded",
                     "amount": paid_cents, "kind": req["kind"], "at": now})}},
                 {"Update": {"TableName": self.table, "Key": ser({"pk": f"SITE#{req['site_id']}", "sk": "STATS"}),
-                            "UpdateExpression": "ADD held_cents :c, held_count :one",
-                            "ExpressionAttributeValues": vals(c=paid_cents, one=1)}},
+                            "UpdateExpression": ("ADD held_cents :c, held_count :one "
+                                                 "SET last_request_status = :lrs, last_request_at = :t"),
+                            "ExpressionAttributeValues": vals(c=paid_cents, one=1, lrs="PAID_HELD", t=now)}},
+                # Dinero CoDi recibido ese día (aunque quede retenido); al liberarse no se vuelve a contar.
+                *_activity_updates(self.table, req["site_id"], mx_day(now), None, topup_cents=paid_cents, topups=1),
             ])
         except self.db.exceptions.TransactionCanceledException:
             return False
@@ -538,6 +590,19 @@ class Store:
     # --- panel ------------------------------------------------------------
     def stats(self, site_id: str) -> dict:
         return self._get(f"SITE#{site_id}", "STATS", consistent=True) or {}
+
+    def top_articles(self, site_id: str, limit: int = 5) -> list[dict]:
+        out = self.db.query(TableName=self.table, KeyConditionExpression="pk = :pk AND begins_with(sk, :p)",
+                            ExpressionAttributeValues=vals(pk=f"SITE#{site_id}", p="ART#"))
+        rows = [des(i) for i in out.get("Items", [])]
+        rows.sort(key=lambda r: (-int(r.get("cents", 0)), -int(r.get("charges", 0)), -int(r.get("rereads", 0))))
+        return rows[:limit]
+
+    def daily(self, site_id: str, since_day: str) -> list[dict]:
+        out = self.db.query(TableName=self.table, KeyConditionExpression="pk = :pk AND sk BETWEEN :a AND :b",
+                            ExpressionAttributeValues=vals(pk=f"SITE#{site_id}", a=f"SDAY#{since_day}",
+                                                           b="SDAY#9999"))
+        return [des(i) for i in out.get("Items", [])]
 
     def recent_movements(self, site_id: str, limit: int = 20) -> list[dict]:
         out = self.db.query(TableName=self.table, KeyConditionExpression="pk = :pk AND begins_with(sk, :p)",
