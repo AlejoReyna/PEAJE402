@@ -44,6 +44,24 @@ class DetectorTest extends TestCase {
 		$this->assertNull( $this->c( array( 'crawler-max-price' => 'diez' ) )['max_price'] );
 	}
 
+	public function test_scoped_grant_and_fallback_header() {
+		$grant = 'pk_grant_' . str_repeat( 'g', 28 );
+		$r1    = $this->c( array( 'authorization' => 'Bearer ' . $grant ) );
+		$this->assertTrue( $r1['agent'] );
+		$this->assertSame( $grant, $r1['key'] );
+
+		$r2 = $this->c( array( 'x-peaje-authorization' => 'Bearer ' . $grant, 'accept' => 'text/markdown' ) );
+		$this->assertTrue( $r2['agent'] );
+		$this->assertSame( $grant, $r2['key'] );
+		$this->assertSame( 'markdown', $r2['format'] );
+	}
+
+	public function test_zero_max_price_parsed() {
+		$r = $this->c( array( 'crawler-max-price' => '0' ) );
+		$this->assertTrue( $r['agent'] );
+		$this->assertSame( '0', $r['max_price'] );
+	}
+
 	public function test_parse_list() {
 		$this->assertSame( array( 'A', 'B', 'C' ), Peaje402_Detector::parse_list( " A\r\nB,, C\n" ) );
 	}

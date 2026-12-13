@@ -35,10 +35,15 @@ class App:
             ("POST", re.compile(r"^/sites$"), self.register_site),
             ("POST", re.compile(r"^/sites/me$"), self.update_site),
             ("GET", re.compile(r"^/sites/me/stats$"), self.site_stats),
+            ("GET", re.compile(r"^/sites/me/diagnostics$"), self.site_diagnostics),
             ("POST", re.compile(r"^/agents$"), self.create_agent),
             ("GET", re.compile(r"^/agents/me$"), self.agent_me),
+            ("POST", re.compile(r"^/agents/grants$"), self.create_grant),
+            ("POST", re.compile(r"^/agents/grants/(?P<id>grt_[0-9a-f]{28})/revoke$"), self.revoke_grant),
             ("POST", re.compile(r"^/agents/request$"), self.agent_request),
             ("GET", re.compile(r"^/agents/request/(?P<id>req_[0-9a-f]{28})$"), self.agent_request_status),
+            ("POST", re.compile(r"^/agents/request/(?P<id>req_[0-9a-f]{28})/reconcile$"), self.agent_reconcile),
+            ("POST", re.compile(r"^/agents/request/(?P<id>req_[0-9a-f]{28})/cancel$"), self.agent_cancel),
             ("POST", re.compile(r"^/webhooks/pey/(?P<site_id>site_[0-9a-f]{28})$"), self.webhook),
             ("POST", re.compile(r"^/charge$"), self.charge),
             ("POST", re.compile(r"^/unlocked$"), self.unlocked),
@@ -89,7 +94,7 @@ class App:
 
     # Rutas ---------------------------------------------------------------
     def health(self, **_):
-        return _json(200, {"ok": True, "demo_cent_mode": self.s.settings.demo_cent_mode})
+        return _json(200, self.s.health())
 
     def register_site(self, headers, raw, **_):
         token = headers.get("x-peaje-registration-token", "")
@@ -103,17 +108,33 @@ class App:
         site, _secrets = self.s.authenticate_site(headers, method, path, raw)
         return _json(200, self.s.site_stats(site))
 
+    def site_diagnostics(self, headers, raw, path, method, **_):
+        site, secrets = self.s.authenticate_site(headers, method, path, raw)
+        return _json(200, self.s.site_diagnostics(site, secrets))
+
     def create_agent(self, raw, **_):
         return _json(201, self.s.create_agent(self._body(raw)))
 
     def agent_me(self, headers, **_):
         return _json(200, self.s.agent_me(_bearer(headers)))
 
+    def create_grant(self, headers, raw, **_):
+        return _json(201, self.s.create_grant(_bearer(headers), self._body(raw)))
+
+    def revoke_grant(self, headers, id, **_):  # noqa: A002
+        return _json(200, self.s.revoke_grant(_bearer(headers), id))
+
     def agent_request(self, headers, raw, **_):
         return _json(202, self.s.agent_request(_bearer(headers), self._body(raw)))
 
     def agent_request_status(self, headers, id, **_):  # noqa: A002
         return _json(200, self.s.agent_request_status(_bearer(headers), id))
+
+    def agent_reconcile(self, headers, id, **_):  # noqa: A002
+        return _json(200, self.s.agent_request_status(_bearer(headers), id, reconcile=True))
+
+    def agent_cancel(self, headers, id, **_):  # noqa: A002
+        return _json(200, self.s.agent_cancel_request(_bearer(headers), id))
 
     def webhook(self, headers, raw, site_id, **_):
         return _json(200, self.s.webhook(site_id, headers, raw))
@@ -141,10 +162,13 @@ def build_from_env() -> App:
     from .store import Store
 
     settings = Settings.from_env()
-    pey = MockPey() if os.environ.get("PEY_MODE") == "mock" else PeyHttp(os.environ.get("PEY_API_URL", "https://api.pey.mx"))
+    if os.environ.get("PEY_MODE") == "mock":
+        pey = MockPey()
+    else:
+        pey = PeyHttp(os.environ.get("PEY_API_URL", "https://api.pey.mx"))
     if os.environ.get("KMS_KEY_ID"):
         crypto = KmsCrypto(os.environ["KMS_KEY_ID"])
-    elif os.environ.get("ALLOW_PLAIN_CRYPTO") == "1":  # solo servidor local
+    elif os.environ.get("ALLOW_PLAIN_CRYPTO") == "1" and settings.is_simulation:
         crypto = PlainCryptoForTests()
     else:
         raise RuntimeError("falta KMS_KEY_ID")

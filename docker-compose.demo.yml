@@ -1,0 +1,103 @@
+# Entorno local aislado de demostración de Peaje 402:
+#   - MariaDB 11.4 (aislada)
+#   - Amazon DynamoDB Local (aislado)
+#   - Backend Python 3.12 de Peaje 402 (pey simulado, /dev/pey deshabilitado)
+#   - WordPress 6.x real (Apache + PHP 8.3) con instalación limpia desde dist/peaje-402.zip
+# Todos los puertos publicados están restringidos estrictamente a 127.0.0.1 (loopback).
+
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: ${WP_DB_NAME:-peaje402_wp}
+      MARIADB_USER: ${WP_DB_USER:-peaje402}
+      MARIADB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
+      MARIADB_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:-peaje402_local_root}
+    volumes:
+      - peaje402_demo_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000' 2>/dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      PEAJE402_HOST: "0.0.0.0"
+      PEAJE402_PORT: "8402"
+      PEAJE402_PUBLIC_URL: "http://127.0.0.1:8402"
+      PEAJE402_DYNAMODB_ENDPOINT: "http://dynamodb:8000"
+      PEAJE402_TABLE_NAME: "peaje402-demo-local"
+      PEAJE402_REGISTRATION_TOKEN: "${PEAJE402_REG_TOKEN:-local_reg_token_peaje402}"
+      PEAJE402_DISABLE_DEV_PEY: "1"
+      PEAJE402_SIM_CONTROL_TOKEN: "${PEAJE402_SIM_TOKEN:-local_sim_token_peaje402}"
+    ports:
+      - "127.0.0.1:8402:8402"
+    depends_on:
+      dynamodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8402/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  wordpress:
+    image: wordpress:php8.3-apache
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
+      WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
+      WORDPRESS_CONFIG_EXTRA: |
+        define( 'WP_ENVIRONMENT_TYPE', 'local' );
+        define( 'PEAJE402_ALLOW_LOCAL_HTTP', true );
+    ports:
+      - "127.0.0.1:8401:80"
+    volumes:
+      - peaje402_demo_wp:/var/www/html
+      - ./dist:/opt/peaje-dist:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+
+  wpcli:
+    image: wordpress:cli-php8.3
+    profiles: ["tools"]
+    user: "33:33"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: ${WP_DB_USER:-peaje402}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:-peaje402_local_db}
+      WORDPRESS_DB_NAME: ${WP_DB_NAME:-peaje402_wp}
+    volumes:
+      - peaje402_demo_wp:/var/www/html
+      - ./dist:/opt/peaje-dist:ro
+      - ./scripts:/opt/peaje-scripts:ro
+      - ./.demo-state:/opt/peaje-state
+    depends_on:
+      wordpress:
+        condition: service_healthy
+
+volumes:
+  peaje402_demo_db:
+  peaje402_demo_wp:

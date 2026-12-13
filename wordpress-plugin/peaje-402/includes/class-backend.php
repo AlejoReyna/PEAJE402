@@ -79,6 +79,17 @@ class Peaje402_Backend {
 		return '' !== $this->api_url && '' !== $this->site_id && '' !== $this->site_secret;
 	}
 
+	public function health() {
+		if ( '' === $this->api_url ) {
+			return array( 'status' => 0, 'data' => array( 'error' => 'missing_api_url' ) );
+		}
+		return $this->send( 'GET', '/health', array( 'Accept' => 'application/json' ), '' );
+	}
+
+	public function diagnostics() {
+		return $this->signed( 'GET', '/sites/me/diagnostics', null );
+	}
+
 	public function charge( $account_key, $post_id, $price_cents, $max_price = null, $title = '' ) {
 		$body = array( 'account_key' => $account_key, 'post_id' => (string) $post_id,
 			'price' => Peaje402_Money::fmt( $price_cents ), 'title' => $title );
@@ -121,9 +132,9 @@ class Peaje402_Backend {
 	}
 
 	private function signed( $method, $path, $body ) {
-		$raw  = null === $body ? '' : Peaje402_X402::json( $body );
-		$ts   = (string) ( $this->clock ? call_user_func( $this->clock ) : time() );
-		$base = (string) parse_url( $this->api_url, PHP_URL_PATH );
+		$raw     = null === $body ? '' : Peaje402_X402::json( $body );
+		$ts      = (string) ( $this->clock ? call_user_func( $this->clock ) : time() );
+		$base    = (string) parse_url( $this->api_url, PHP_URL_PATH );
 		$headers = array(
 			'Content-Type'      => 'application/json',
 			'X-Peaje-Site'      => $this->site_id,

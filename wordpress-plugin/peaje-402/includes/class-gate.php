@@ -10,7 +10,7 @@ class Peaje402_Gate {
 	private $detector;
 	/** @var Peaje402_Backend */
 	private $backend;
-	/** @var array site_id, api_url, pocket_topup_cents */
+	/** @var array site_id, api_url, public_api_url (opcional), pocket_topup_cents */
 	private $site;
 
 	public function __construct( Peaje402_Detector $detector, Peaje402_Backend $backend, array $site ) {
@@ -34,8 +34,11 @@ class Peaje402_Gate {
 		}
 		$price = (int) $post['price_cents'];
 
-		if ( null !== $who['max_price'] && $price > Peaje402_Money::to_cents( $who['max_price'] ) ) {
-			return Peaje402_X402::payment_required( $post, $this->site, $price, 'over_max_price' );
+		if ( null !== $who['max_price'] ) {
+			$max_cents = Peaje402_Money::to_cents( $who['max_price'] );
+			if ( null !== $max_cents && $price > $max_cents ) {
+				return Peaje402_X402::payment_required( $post, $this->site, $price, 'over_max_price' );
+			}
 		}
 		if ( ! $who['key'] ) {
 			return Peaje402_X402::payment_required( $post, $this->site, $price );
@@ -46,7 +49,13 @@ class Peaje402_Gate {
 			$code = 0 === $res['status'] ? 503 : 502;
 			return array(
 				'status'  => $code,
-				'headers' => array( 'Content-Type' => 'application/json; charset=utf-8', 'Retry-After' => '5', 'Cache-Control' => 'no-store' ),
+				'headers' => array(
+					'Content-Type'  => 'application/json; charset=utf-8',
+					'Retry-After'   => '5',
+					'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+					'Pragma'        => 'no-cache',
+					'Vary'          => 'Accept, User-Agent, Authorization',
+				),
 				'body'    => Peaje402_X402::json( array( 'error' => 'payment_backend_unavailable' ) ),
 			);
 		}
@@ -62,22 +71,42 @@ class Peaje402_Gate {
 			}
 			return Peaje402_X402::payment_required( $post, $this->site, $price, $reason, $more );
 		}
-		return $this->deliver( $who['format'], $post, (string) $data['charged'], isset( $data['balance'] ) ? (string) $data['balance'] : '' );
+		return $this->deliver(
+			$who['format'],
+			$post,
+			(string) $data['charged'],
+			isset( $data['balance'] ) ? (string) $data['balance'] : '',
+			! empty( $data['already_paid'] )
+		);
 	}
 
-	private function deliver( $format, array $post, $charged, $balance ) {
+	private function deliver( $format, array $post, $charged, $balance, $already_paid = false ) {
 		$markdown = call_user_func( $post['markdown'] );
 		$headers  = array(
-			'crawler-charged'  => $charged,
-			'X-Peaje-Balance'  => $balance,
-			'Cache-Control'    => 'no-store, private',
-			'Vary'             => 'Accept, User-Agent, Authorization',
-			'X-Robots-Tag'     => 'noindex',
+			'crawler-charged' => $charged,
+			'X-Peaje-Balance' => $balance,
+			'X-Peaje-Site'    => (string) $this->site['site_id'],
+			'X-Peaje-Post'    => (string) $post['id'],
+			'X-Peaje-Reread'  => $already_paid ? '1' : '0',
+			'Cache-Control'   => 'no-store, no-cache, must-revalidate, private',
+			'Pragma'          => 'no-cache',
+			'Vary'            => 'Accept, User-Agent, Authorization',
+			'X-Robots-Tag'    => 'noindex',
 		);
 		if ( 'json' === $format ) {
 			$headers['Content-Type'] = 'application/json; charset=utf-8';
-			$body = Peaje402_X402::json( array( 'title' => $post['title'], 'url' => $post['url'], 'markdown' => $markdown,
-				'charged' => $charged, 'currency' => 'MXN', 'balance' => $balance ) );
+			$body = Peaje402_X402::json(
+				array(
+					'title'        => $post['title'],
+					'url'          => $post['url'],
+					'post_id'      => (string) $post['id'],
+					'markdown'     => $markdown,
+					'charged'      => $charged,
+					'currency'     => 'MXN',
+					'balance'      => $balance,
+					'already_paid' => $already_paid,
+				)
+			);
 		} else {
 			$headers['Content-Type'] = 'text/markdown; charset=utf-8';
 			$body = '# ' . $post['title'] . "\n\n<" . $post['url'] . ">\n\n" . $markdown;

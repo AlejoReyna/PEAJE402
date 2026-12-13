@@ -1,6 +1,9 @@
 <?php
 /**
- * Decide si una visita viene de un agente de IA y qué formato pide.
+ * Decide si una visita viene de un agente de IA compatible y qué formato pide.
+ *
+ * La clasificación por cabeceras es heurística: está pensada para agentes cooperativos
+ * que solicitan contenido estructurado (Markdown/JSON) y respetan la política del editor.
  */
 defined( 'ABSPATH' ) || exit;
 
@@ -31,10 +34,15 @@ class Peaje402_Detector {
 	public function classify( array $headers ) {
 		$ua     = isset( $headers['user-agent'] ) ? (string) $headers['user-agent'] : '';
 		$accept = isset( $headers['accept'] ) ? strtolower( (string) $headers['accept'] ) : '';
-		$auth   = isset( $headers['authorization'] ) ? trim( (string) $headers['authorization'] ) : '';
+		$auth   = '';
+		if ( ! empty( $headers['authorization'] ) ) {
+			$auth = trim( (string) $headers['authorization'] );
+		} elseif ( ! empty( $headers['x-peaje-authorization'] ) ) {
+			$auth = trim( (string) $headers['x-peaje-authorization'] );
+		}
 
 		$key = null;
-		if ( preg_match( '/^Bearer\s+(pk_agent_[A-Za-z0-9_-]{16,128})$/', $auth, $m ) ) {
+		if ( preg_match( '/^Bearer\s+((?:pk_grant_|pk_agent_)[A-Za-z0-9_-]{16,128})$/', $auth, $m ) ) {
 			$key = $m[1];
 		}
 		$max_price = null;
@@ -49,10 +57,16 @@ class Peaje402_Detector {
 			$format = 'markdown';
 		}
 
-		$result = array( 'agent' => false, 'free_bot' => false, 'key' => $key, 'max_price' => $max_price,
-			'format' => $format, 'reason' => '' );
+		$result = array(
+			'agent'     => false,
+			'free_bot'  => false,
+			'key'       => $key,
+			'max_price' => $max_price,
+			'format'    => $format,
+			'reason'    => '',
+		);
 
-		// Una llave de agente o un tope de precio dicen "soy un agente que paga", aunque el UA sea otro.
+		// Un pase/llave de agente o un tope de precio indican un cliente compatible de Peaje 402.
 		if ( $key ) {
 			return array_merge( $result, array( 'agent' => true, 'reason' => 'key' ) );
 		}

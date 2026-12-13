@@ -1,94 +1,102 @@
-# Desplegar Peaje 402
+# Desplegar Peaje 402 en AWS y WordPress real
 
-Pasos para llevar Peaje 402 de este repositorio a AWS y a un WordPress real. Nada de esto se ha corrido todavía: el código se probó con mocks, `cdk synth` y pruebas locales.
+> Para el ensayo local aislado sin AWS ni pey, usa `make demo` en la raíz del repositorio.  
+> Para la lista completa de verificación previa, separación de entornos, conciliación y reversión, consulta [docs/PILOTO.md](PILOTO.md).
 
-Las llaves (AWS, pey, webhook) nunca van en un chat ni en git. Van en tu terminal, en el asistente del plugin o en variables de entorno.
+Las llaves (AWS, pey, webhook, token de registro) **nunca** van en git, ni en un chat, ni en argumentos `-c` de CDK que terminen en CloudFormation.
 
-## 1. Repositorio privado
+## 1. Requisitos
+
+- Cuenta AWS en `us-east-2` con credenciales autorizadas en tu terminal.
+- Llave de API de pey exclusiva para el proyecto Peaje 402 y (recomendado) secreto de webhook `whsec_...`.
+- Un WordPress real con **HTTPS** (propio o el stack opcional `Peaje402DemoWordPress` en Lightsail).
+
+## 2. Verificación local sin credenciales (`preflight`)
 
 ```bash
-cd peaje-402
-git remote add origin git@github.com:<tu-usuario>/peaje-402.git   # repo privado, créalo primero en GitHub
-git push -u origin main
+make preflight
 ```
 
-## 2. Lo que necesitas de pey
+Confirma que `dist/peaje-402.zip` está limpio con checksum SHA-256, que `.env.production.example` no tiene secretos y que la plantilla CDK productiva no contiene modo centavos ni rutas de simulación.
 
-- **Llave de API** del proyecto con el que vas a cobrar (la del dueño del blog).
-- **Secreto del webhook** (`whsec_...`). Es opcional: sin él, el backend confirma cada pago consultando a pey, pero tarda unos segundos más.
-- **bankAccountId**: solo si tu cuenta de pey tiene más de una cuenta bancaria y quieres elegir cuál recibe.
+## 3. Guardar el token de registro en SSM SecureString
 
-## 3. Desplegar el backend en AWS
+El registro de sitios (`POST /sites`) queda cerrado por defecto en producción:
 
-Con credenciales de AWS configuradas en tu terminal (`aws configure` o `AWS_PROFILE`), en `us-east-2`:
+```bash
+REG_TOKEN="$(openssl rand -hex 24)"
+aws ssm put-parameter \
+  --region us-east-2 \
+  --name /peaje402/prod/registration-token \
+  --type SecureString \
+  --value "$REG_TOKEN"
+```
+
+## 4. Desplegar el backend con AWS CDK
 
 ```bash
 cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-npx aws-cdk@2 bootstrap aws://<cuenta>/us-east-2          # solo la primera vez en la cuenta
-
-# demo: cada push cobra 1 centavo real y abona el monto completo
-npx aws-cdk@2 deploy Peaje402Backend -c demo_cent_mode=1 -c registration_token="$(openssl rand -hex 16)"
+source ../.venv/bin/activate
+npx aws-cdk@2 bootstrap aws://<CUENTA>/us-east-2   # solo la primera vez
+npx aws-cdk@2 deploy Peaje402Backend \
+  -c stage=prod \
+  -c registration_token_param=/peaje402/prod/registration-token
 ```
 
-- Guarda el `registration_token` que generaste: el asistente del plugin lo pide para dar de alta un blog. Sin él, cualquiera podría registrar sitios en tu backend. Queda como variable de entorno del Lambda.
-- Copia la salida `ApiUrl`: es la URL del backend.
-- Prueba: `curl <ApiUrl>/health` debe responder `{"ok": true, "demo_cent_mode": true}`.
-- Para cobrar montos reales, despliega otra vez sin `-c demo_cent_mode=1`.
+Comprueba salud:
 
-## 4. WordPress de demo (opcional)
+```bash
+curl -fsS "<ApiUrl>/health"
+# {"ok": true, "environment": "production", "simulation": false, "simulation_label": "", "registration_open": false}
+```
 
-Si no tienes un blog a la mano, el mismo CDK crea uno en Lightsail con la imagen de WordPress de Bitnami:
+## 5. WordPress de prueba en Lightsail (opcional)
 
 ```bash
 npx aws-cdk@2 deploy Peaje402DemoWordPress -c demo_wordpress=true
 ```
 
-- La salida `WordPressIp` es la IP fija del blog.
-- La contraseña del admin (usuario `user`) está en el servidor: `ssh bitnami@<ip> cat bitnami_application_password`, con la llave SSH de Lightsail de us-east-2.
-- Para HTTPS, apunta un dominio a esa IP y corre `sudo /opt/bitnami/bncert-tool` en el servidor.
-- Publica 2 o 3 artículos con texto real para la demo.
+Apunta un dominio a `WordPressIp` y activa HTTPS con `sudo /opt/bitnami/bncert-tool`.
 
-## 5. Instalar el plugin
+## 6. Instalar el plugin ZIP y conectar
 
 ```bash
-bash scripts/zip-plugin.sh        # arma dist/peaje-402.zip
+make package   # genera dist/peaje-402.zip y dist/peaje-402.zip.sha256
 ```
 
-En WordPress: Plugins > Añadir nuevo > Subir plugin > `peaje-402.zip` > Activar. Luego abre **Peaje 402** en el menú:
+1. En WordPress: **Plugins > Añadir nuevo > Subir plugin** → selecciona `dist/peaje-402.zip` → **Activar**.
+2. Abre **Peaje 402 > Configuración**:
+   - **Tu cuenta de pey:** llave de pey del proyecto (el backend la cifra con KMS; WordPress no la guarda).
+   - **Precio y modo:** `$5.00` por artículo, modo **Solo agentes de IA compatibles** (las personas leen gratis), recarga sugerida `$10.00`.
+   - **Conectar:** `<ApiUrl>` (HTTPS) y el token `$REG_TOKEN`.
+3. Registra en el portal de pey la URL de webhook que muestra el panel (`<ApiUrl>/webhooks/pey/<site_id>`) para `codi.pn.payment_received` y pega el secreto `whsec_...` en **Credenciales de pey**.
+4. Pulsa **Probar conexión** en **Diagnóstico de conexión**.
 
-1. **Tu cuenta de pey**: la llave y, si los tienes, el secreto del webhook y el bankAccountId.
-2. **Precio y modo**: precio por artículo, si cobras solo a agentes o también a humanos, el bolsillo sugerido y cuántos párrafos se ven gratis.
-3. **Conectar**: la `ApiUrl` y el `registration_token`. Al conectar, el panel muestra la URL del webhook.
-
-## 6. Webhook en pey
-
-En el portal de pey, registra la URL que muestra el panel (`<ApiUrl>/webhooks/pey/site_...`) para los eventos `codi.pn.payment_received`. Si pey te da el secreto al registrarlo, pégalo en Peaje 402 > Credenciales.
-
-## 7. Probar con un agente
+## 7. Probar con el cliente del agente y MCP
 
 ```bash
 pip install -e "agent[mcp]"
-peaje402 init --celular <10 dígitos> --api <ApiUrl> --tope-articulo 10 --bolsillo 50 --tope-dia 200
-peaje402 get https://<tu-blog>/<articulo>/
+export PEAJE402_HOME="$HOME/.peaje402-prod"
+peaje402 init \
+  --celular <10_DIGITOS> \
+  --api "<ApiUrl>" \
+  --tope-articulo 5 \
+  --bolsillo 10 \
+  --saldo-maximo 10 \
+  --tope-dia 10 \
+  --origen-permitido "https://<tu-blog>" \
+  --sitio-permitido "<site_id>"
+
+peaje402 get "https://<tu-blog>/<articulo>/"
+peaje402 saldo
 ```
 
-Te llega un push de CoDi al celular. Al aprobarlo en tu app del banco se abona el bolsillo y el artículo llega en markdown. La segunda lectura del mismo artículo es gratis, y otros artículos se pagan solos del bolsillo.
+Para conectarlo a un cliente MCP local (por ejemplo Claude Code):
 
-Desde Claude Code: `claude mcp add peaje -- peaje402 mcp`, y pídele que lea el artículo.
+```bash
+claude mcp add peaje -- peaje402 mcp
+```
 
-## 8. Video
+## 8. Primer cobro CoDi real
 
-Guion corto sugerido (2 a 3 minutos):
-
-1. El dueño del blog instala el plugin y lo conecta en 3 pasos.
-2. Una persona abre el artículo en el navegador: lo lee gratis.
-3. Claude Code pide el mismo artículo: recibe el 402 con el precio.
-4. Llega el push de CoDi al celular, se aprueba, y Claude recibe el artículo.
-5. Claude lee otro artículo y lo paga solo del bolsillo, sin otro push.
-6. El panel de WordPress muestra el ingreso y el movimiento.
-
-## Antes de cobrar con CoDi real
-
-El paso 7 manda un push real y cobra dinero (1 centavo con `demo_cent_mode=1`). Hazlo tú, con tu celular, cuando todo lo anterior esté listo.
+En producción cada abono coincide exactamente con el importe CoDi verificado en centavos enteros (por ejemplo, `$10.00 MXN` → dos lecturas de `$5.00 MXN` → saldo `$0.00`). Ejecuta el piloto real siguiendo [docs/PILOTO.md](PILOTO.md) únicamente tras contar con autorización explícita.

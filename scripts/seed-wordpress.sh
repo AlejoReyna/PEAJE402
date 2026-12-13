@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Instala WordPress real (idempotente), instala dist/peaje-402.zip y siembra los 3 artículos de Monterrey.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PROJECT="peaje402-demo"
+COMPOSE="docker compose -p ${PROJECT} -f docker-compose.demo.yml"
+
+mkdir -p .demo-state
+chmod 777 .demo-state  # permite escribir catalog.json al contenedor wpcli (uid 33)
+
+wpcli() {
+  ${COMPOSE} run --rm --no-deps wpcli wp "$@"
+}
+
+if ! wpcli core is-installed >/dev/null 2>&1; then
+  echo "Instalando WordPress limpio en http://127.0.0.1:8401 ..."
+  wpcli core install \
+    --url="http://127.0.0.1:8401" \
+    --title="Crónica Regia · Demo Peaje 402" \
+    --admin_user="editor_demo" \
+    --admin_password="${WP_DEMO_ADMIN_PASSWORD:-Peaje402DemoLocal!}" \
+    --admin_email="editor@cronica-regia.ejemplo" \
+    --skip-email
+fi
+
+# Enlaces permanentes y preservación de Authorization en Apache
+wpcli option update blogdescription "Medio local ficticio de Monterrey · Demo Peaje 402" >/dev/null
+wpcli rewrite structure '/%year%/%monthnum%/%postname%/' --hard >/dev/null
+wpcli rewrite flush --hard >/dev/null
+
+# Asegura que Apache pase el encabezado Authorization a PHP en todas las rutas
+${COMPOSE} exec -T wordpress bash -c '
+  HT=/var/www/html/.htaccess
+  touch "$HT"
+  if ! grep -q "HTTP_AUTHORIZATION" "$HT"; then
+    printf "\n# Peaje 402: pasar cabecera Authorization a PHP\nSetEnvIf Authorization \"(.*)\" HTTP_AUTHORIZATION=\$1\n" >> "$HT"
+  fi
+  chown www-data:www-data "$HT"
+'
+
+# Instala el ZIP empaquetado (dist/peaje-402.zip), nunca una carpeta de desarrollo montada
+echo "Instalando plugin desde dist/peaje-402.zip ..."
+wpcli plugin install /opt/peaje-dist/peaje-402.zip --force --activate
+
+# Conecta con el backend local y siembra los 3 artículos de Monterrey
+echo "Sembrando artículos editoriales y conectando el plugin al backend..."
+${COMPOSE} run --rm --no-deps \
+  -e PEAJE_WP_BACKEND_INTERNAL="http://backend:8402" \
+  -e PEAJE_WP_BACKEND_PUBLIC="http://127.0.0.1:8402" \
+  -e PEAJE402_REG_TOKEN="${PEAJE402_REG_TOKEN:-local_reg_token_peaje402}" \
+  -e PEAJE_DEMO_WHSEC="${PEAJE_DEMO_WHSEC:-whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw}" \
+  wpcli wp eval-file /opt/peaje-scripts/seed-wordpress.php
+
+chmod 700 .demo-state
+echo "WordPress real listo en http://127.0.0.1:8401/"

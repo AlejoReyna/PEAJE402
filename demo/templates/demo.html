@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peaje 402 · Demostración interactiva</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f766e'/><text x='16' y='22' text-anchor='middle' font-size='14' fill='white' font-family='sans-serif'>402</text></svg>">
+  <link rel="stylesheet" href="/demo/static/tokens.css">
+  <link rel="stylesheet" href="/demo/static/styles.css">
+</head>
+<body>
+  <div class="sim-banner" id="sim-banner" role="status">Simulación · sin movimiento de dinero</div>
+
+  <main class="shell">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-top">
+        <h1 id="hero-title">Peaje 402</h1>
+        <span class="phase-pill" id="phase-pill" data-phase="ready">Listo para empezar</span>
+      </div>
+
+      <p class="tagline" id="tagline"></p>
+      <p class="who-pays" id="who-pays"></p>
+
+      <blockquote class="mission-quote" id="mission-quote"></blockquote>
+
+      <div class="metrics-strip" aria-label="Presupuesto y precios vigentes">
+        <div class="metric">
+          <span class="metric-label">Presupuesto CoDi</span>
+          <span class="metric-value" id="metric-budget">$10.00</span>
+          <span class="metric-sub" id="metric-caps">Tope artículo $5.00 · Diario $10.00</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Saldo en bolsillo</span>
+          <span class="metric-value" id="metric-balance">$0.00</span>
+          <span class="metric-sub" id="metric-site">Crónica Regia</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Gastado por el agente</span>
+          <span class="metric-value" id="metric-spent">$0.00</span>
+          <span class="metric-sub" id="metric-reads">0 cobradas · 0 relecturas</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Precios del sitio</span>
+          <span class="metric-value" id="metric-prices">$5 / $5 / $8</span>
+          <span class="metric-sub">Gratis para personas</span>
+        </div>
+      </div>
+
+      <div id="error-box" class="error-box" hidden role="alert">
+        <strong id="error-title">Ocurrió un problema con un servicio</strong>
+        <span id="error-message"></span>
+        <div class="actions-row">
+          <button type="button" class="btn btn-primary" id="btn-resume">Reanudar</button>
+        </div>
+      </div>
+
+      <div id="primary-actions" class="actions-row">
+        <button type="button" class="btn btn-primary" id="btn-start">Dale $10 al agente</button>
+        <a class="btn" id="btn-human-article" href="http://127.0.0.1:8401/" target="_blank" rel="noopener">Leer artículo como persona (gratis)</a>
+        <button type="button" class="btn btn-subtle" id="btn-reset" hidden>Volver a empezar</button>
+      </div>
+
+      <section id="codi-box" class="codi-box" hidden aria-live="polite">
+        <h2>Solicitud CoDi simulada pendiente</h2>
+        <p class="muted" id="codi-detail"></p>
+        <div class="actions-row">
+          <button type="button" class="btn btn-primary" id="btn-approve-webhook">Aprobar CoDi simulado</button>
+          <button type="button" class="btn" id="btn-approve-poll">Recuperar recarga sin webhook</button>
+          <button type="button" class="btn btn-danger" id="btn-reject">Rechazar CoDi</button>
+        </div>
+      </section>
+
+      <div id="rejected-actions" class="actions-row" hidden>
+        <button type="button" class="btn btn-primary" id="btn-retry">Volver a intentar</button>
+        <button type="button" class="btn btn-subtle" id="btn-reset-rejected">Volver a empezar</button>
+      </div>
+    </section>
+
+    <section class="tabs-card" aria-label="Perspectivas sincronizadas">
+      <div class="tablist" role="tablist" aria-label="Cambiar perspectiva">
+        <button type="button" class="tab-btn" role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected="true">Agente</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-reader" aria-controls="panel-reader" aria-selected="false">Lector</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-editor" aria-controls="panel-editor" aria-selected="false">Editor</button>
+      </div>
+
+      <!-- Perspectiva 1: Agente -->
+      <div class="tabpanel" role="tabpanel" id="panel-agent" aria-labelledby="tab-agent">
+        <div id="comparison-mount"></div>
+
+        <div>
+          <h2 class="section-title">Historial paso a paso (peticiones reales)</h2>
+          <p class="muted">Cada paso proviene de las respuestas reales de WordPress, el cliente del agente y el backend con DynamoDB.</p>
+          <ol class="steps-list" id="steps-list"></ol>
+        </div>
+
+        <div id="markdown-mount" hidden>
+          <h2 class="section-title">Markdown estructurado recibido por el agente</h2>
+          <div id="markdown-items" class="plans-grid"></div>
+        </div>
+
+        <div class="actions-row" id="receipt-actions" hidden>
+          <a class="btn btn-primary" href="/demo/api/receipt?download=1" id="btn-download-receipt">Descargar recibo (JSON)</a>
+          <button type="button" class="btn" id="btn-copy-receipt">Copiar resumen</button>
+          <span class="muted" id="copy-feedback" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <!-- Perspectiva 2: Lector humano -->
+      <div class="tabpanel" role="tabpanel" id="panel-reader" aria-labelledby="tab-reader" hidden>
+        <div>
+          <h2 class="section-title">Las personas leen completo y gratis</h2>
+          <p class="muted">Abre cualquiera de los tres artículos ficticios de Crónica Regia en el WordPress real. No piden login, tarjeta ni push CoDi. El agente jamás usa esta vista humana para saltarse un cobro.</p>
+        </div>
+        <div id="human-status-mount"></div>
+        <div class="plans-grid" id="catalog-list"></div>
+      </div>
+
+      <!-- Perspectiva 3: Editor -->
+      <div class="tabpanel" role="tabpanel" id="panel-editor" aria-labelledby="tab-editor" hidden>
+        <div>
+          <h2 class="section-title">Resumen del editor (tu sesión)</h2>
+          <p class="muted" id="editor-scope-note"></p>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric">
+            <span class="metric-label">Recargas CoDi (ingreso bancario)</span>
+            <span class="metric-value" id="ed-topups">$0.00</span>
+            <span class="metric-sub" id="ed-topups-count">0 recargas</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Consumo de agentes</span>
+            <span class="metric-value" id="ed-consumed">$0.00</span>
+            <span class="metric-sub" id="ed-reads">0 cobradas · 0 relecturas</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Saldo pendiente de consumo</span>
+            <span class="metric-value" id="ed-pending">$0.00</span>
+            <span class="metric-sub">En el bolsillo de este sitio</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Lectores humanos</span>
+            <span class="metric-value">$0.00</span>
+            <span class="metric-sub">Lectura gratis para personas</span>
+          </div>
+        </div>
+
+        <p class="muted" id="editor-accounting-note"></p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Movimiento</th>
+                <th>Monto</th>
+                <th>Referencia</th>
+                <th>Verificación</th>
+              </tr>
+            </thead>
+            <tbody id="editor-movements">
+              <tr><td colspan="4">Aún no hay movimientos en esta sesión.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="local-wp-admin-wrap" hidden>
+          <a class="btn btn-subtle" id="link-wp-admin" href="#" target="_blank" rel="noopener">Abrir panel real de WordPress (solo entorno local)</a>
+        </div>
+      </div>
+    </section>
+
+    <details class="card-details" id="budget-details">
+      <summary id="other-budget-summary">Prueba otro presupuesto</summary>
+      <p class="muted" style="margin-top:0.5rem;">El servidor hace cumplir estos límites en DynamoDB. Prueba $5 de saldo y $5 de tope diario para comprobar que el agente compra una sola fuente y no inventa el resto.</p>
+      <div class="actions-row" style="margin-top:0.75rem;">
+        <button type="button" class="btn btn-subtle" id="btn-preset-10">Estándar ($10 · tope $5)</button>
+        <button type="button" class="btn btn-subtle" id="btn-preset-5">Presupuesto corto ($5 · tope diario $5)</button>
+      </div>
+      <form class="budget-form" id="budget-form">
+        <div class="field">
+          <label for="in-topup">Recarga CoDi (MXN)</label>
+          <input id="in-topup" name="budget_topup" type="number" step="1" min="5" max="50" value="10">
+        </div>
+        <div class="field">
+          <label for="in-max-article">Tope por artículo (MXN)</label>
+          <input id="in-max-article" name="max_article" type="number" step="1" min="0" max="50" value="5">
+        </div>
+        <div class="field">
+          <label for="in-daily-cap">Tope diario (MXN)</label>
+          <input id="in-daily-cap" name="daily_cap" type="number" step="1" min="0" max="50" value="10">
+        </div>
+        <button type="submit" class="btn btn-primary" id="btn-apply-budget">Aplicar presupuesto y reiniciar</button>
+      </form>
+    </details>
+
+    <details class="card-details" id="evidence-details">
+      <summary id="evidence-summary">Ver evidencia técnica</summary>
+      <p class="muted" style="margin-top:0.5rem;">Códigos HTTP y referencias abreviadas de los eventos reales de esta sesión (sin llaves ni secretos).</p>
+      <div class="table-wrap" style="margin-top:0.75rem;">
+        <table>
+          <thead>
+            <tr>
+              <th>Actor</th>
+              <th>Petición</th>
+              <th>HTTP</th>
+              <th>Detalle / Referencia</th>
+            </tr>
+          </thead>
+          <tbody id="evidence-rows">
+            <tr><td colspan="4">Todavía no se registran peticiones en esta sesión.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    <footer class="footer-bar">
+      <span id="session-ref">Sesión aislada</span>
+      <span>Peaje 402 · Esquema codi-prepaid sobre HTTP 402 · Cliente determinista sin llaves externas</span>
+    </footer>
+  </main>
+
+  <script src="/demo/static/copy.js"></script>
+  <script src="/demo/static/app.js"></script>
+</body>
+</html>

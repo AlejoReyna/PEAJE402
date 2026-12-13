@@ -75,6 +75,41 @@ class GateTest extends TestCase {
 		$this->assertEmpty( $this->transport->calls );
 	}
 
+	public function test_zero_max_price_blocks_paid_article_without_backend() {
+		$r = $this->gate()->handle( array( 'crawler-max-price' => '0' ), $this->post() );
+		$this->assertSame( 402, $r['status'] );
+		$this->assertSame( 'over_max_price', json_decode( $r['body'], true )['accepts'][0]['extra']['reason'] );
+		$this->assertEmpty( $this->transport->calls );
+	}
+
+	public function test_cache_and_vary_headers_present_on_402_and_200() {
+		$g = $this->gate();
+		$r402 = $g->handle( array( 'accept' => 'text/markdown' ), $this->post() );
+		$this->assertStringContainsString( 'no-store', $r402['headers']['Cache-Control'] );
+		$this->assertSame( 'no-cache', $r402['headers']['Pragma'] );
+		$this->assertSame( 'Accept, User-Agent, Authorization', $r402['headers']['Vary'] );
+
+		$grant = 'pk_grant_' . str_repeat( 'z', 28 );
+		$this->transport->responses[] = array( 200, array( 'ok' => true, 'charged' => '5.00', 'balance' => '5.00' ) );
+		$r200 = $g->handle( array( 'authorization' => 'Bearer ' . $grant, 'accept' => 'text/markdown' ), $this->post() );
+		$this->assertSame( 200, $r200['status'] );
+		$this->assertStringContainsString( 'no-store', $r200['headers']['Cache-Control'] );
+		$this->assertSame( 'Accept, User-Agent, Authorization', $r200['headers']['Vary'] );
+		$this->assertSame( '42', $r200['headers']['X-Peaje-Post'] );
+	}
+
+	public function test_backend_diagnostics_signed_call() {
+		$transport = new Peaje402_Fake_Transport();
+		$transport->responses[] = array( 200, array( 'ok' => true, 'simulation' => true ) );
+		$backend = new Peaje402_Backend( 'https://api.test', 'site_1', 'ss_secret', $transport, function () {
+			return 1765500000;
+		} );
+		$res = $backend->diagnostics();
+		$this->assertSame( 200, $res['status'] );
+		$this->assertSame( 'https://api.test/sites/me/diagnostics', $transport->calls[0]['url'] );
+		$this->assertNotEmpty( $transport->calls[0]['headers']['X-Peaje-Signature'] );
+	}
+
 	public function test_backend_down_returns_503() {
 		$r = $this->gate()->handle( array( 'authorization' => 'Bearer ' . self::KEY ), $this->post() );
 		$this->assertSame( 503, $r['status'] );

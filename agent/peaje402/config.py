@@ -18,6 +18,14 @@ def home() -> Path:
     return Path(os.environ.get("PEAJE402_HOME") or Path.home() / ".peaje402")
 
 
+def _parse_csv(value: object) -> tuple[str, ...]:
+    if not value:
+        return ()
+    if isinstance(value, (list, tuple)):
+        return tuple(str(x).strip().rstrip("/") for x in value if str(x).strip())
+    return tuple(item.strip().rstrip("/") for item in str(value).split(",") if item.strip())
+
+
 @dataclass
 class Config:
     api_url: str
@@ -25,8 +33,20 @@ class Config:
     phone: str = ""            # enmascarado, solo para mostrar
     max_article: str = "10.00"
     pocket: str = "50.00"
+    max_balance: str = ""
     daily_cap: str = "200.00"
+    allowed_origins: tuple[str, ...] = ()
+    allowed_sites: tuple[str, ...] = ()
+    allow_insecure_local: bool = False
     pending: dict = field(default_factory=dict)  # site_id -> {request_id, poll, created}
+
+    def __post_init__(self) -> None:
+        self.allowed_origins = _parse_csv(self.allowed_origins)
+        self.allowed_sites = _parse_csv(self.allowed_sites)
+        if isinstance(self.allow_insecure_local, str):
+            self.allow_insecure_local = self.allow_insecure_local.lower() in ("1", "true", "yes")
+        if not self.max_balance:
+            self.max_balance = self.pocket
 
     def save(self, path: Path | None = None) -> Path:
         path = path or home() / "config.toml"
@@ -35,7 +55,13 @@ class Config:
         data.pop("pending")
         lines = ["# Peaje 402: llave de tu agente. Trátala como una contraseña."]
         for key, value in data.items():
-            lines.append(f'{key} = "{_escape(str(value))}"')
+            if isinstance(value, tuple):
+                rendered = ",".join(value)
+                lines.append(f'{key} = "{_escape(rendered)}"')
+            elif isinstance(value, bool):
+                lines.append(f'{key} = "{str(value).lower()}"')
+            else:
+                lines.append(f'{key} = "{_escape(str(value))}"')
         tmp = path.with_suffix(".tmp")
         tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.chmod(tmp, 0o600)
@@ -74,7 +100,10 @@ def _load_state() -> dict:
 def _save_state(state: dict) -> None:
     path = home() / "pending.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
 
 
 class NotConfigured(Exception):
@@ -85,7 +114,17 @@ def load_config(path: Path | None = None) -> Config:
     path = path or home() / "config.toml"
     env_key, env_api = os.environ.get("PEAJE402_AGENT_KEY"), os.environ.get("PEAJE402_API_URL")
     if env_key and env_api:
-        return Config(api_url=env_api, agent_key=env_key)
+        return Config(
+            api_url=env_api,
+            agent_key=env_key,
+            max_article=os.environ.get("PEAJE402_MAX_ARTICLE", "10.00"),
+            pocket=os.environ.get("PEAJE402_POCKET", "50.00"),
+            max_balance=os.environ.get("PEAJE402_MAX_BALANCE", ""),
+            daily_cap=os.environ.get("PEAJE402_DAILY_CAP", "200.00"),
+            allowed_origins=_parse_csv(os.environ.get("PEAJE402_ALLOWED_ORIGINS", "")),
+            allowed_sites=_parse_csv(os.environ.get("PEAJE402_ALLOWED_SITES", "")),
+            allow_insecure_local=os.environ.get("PEAJE402_ALLOW_INSECURE_LOCAL", "") in ("1", "true", "yes"),
+        )
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

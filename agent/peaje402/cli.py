@@ -5,7 +5,6 @@ import argparse
 import json
 import re
 import sys
-import urllib.parse
 
 from . import engine
 from .config import PHONE, Config, NotConfigured, load_config
@@ -17,21 +16,48 @@ def _init(args) -> int:
         print("El celular debe tener 10 dígitos.", file=sys.stderr)
         return 2
     api = args.api.rstrip("/")
-    if urllib.parse.urlsplit(api).scheme not in ("https", "http"):
-        print("--api debe ser la URL del backend de Peaje 402 (https://…).", file=sys.stderr)
+    try:
+        engine.validate_url(api, allow_insecure_local=args.allow_insecure_local, require_allowed_origin=False)
+    except engine.DestinationNotAllowed as exc:
+        print(str(exc), file=sys.stderr)
         return 2
-    body = {"phone": phone, "max_article": args.tope_articulo, "pocket": args.bolsillo, "daily_cap": args.tope_dia}
-    resp = engine._http("POST", api + "/agents", {"Content-Type": "application/json", "Accept": "application/json",
-                                                  "User-Agent": engine.USER_AGENT}, json.dumps(body).encode())
+    body = {
+        "phone": phone,
+        "max_article": args.tope_articulo,
+        "max_topup": args.bolsillo,
+        "max_balance": args.saldo_maximo or args.bolsillo,
+        "daily_cap": args.tope_dia,
+    }
+    resp = engine._http(
+        "POST",
+        api + "/agents",
+        {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": engine.USER_AGENT},
+        json.dumps(body).encode(),
+        allow_insecure_local=args.allow_insecure_local,
+        require_allowed_origin=False,
+    )
     data = resp.json()
     if resp.status != 201:
         print("No pude dar de alta el agente: " + str(data.get("message", resp.status)), file=sys.stderr)
         return 1
     limits = data["limits"]
-    path = Config(api_url=api, agent_key=data["agent_key"], phone=data["phone"], max_article=limits["max_article"],
-                  pocket=limits["pocket"], daily_cap=limits["daily_cap"]).save()
+    path = Config(
+        api_url=api,
+        agent_key=data["agent_key"],
+        phone=data["phone"],
+        max_article=limits["max_article"],
+        pocket=limits["pocket"],
+        max_balance=limits.get("max_balance", limits["pocket"]),
+        daily_cap=limits["daily_cap"],
+        allowed_origins=tuple(args.origen_permitido or ()),
+        allowed_sites=tuple(args.sitio_permitido or ()),
+        allow_insecure_local=args.allow_insecure_local,
+    ).save()
     print(f"Listo. Guardé tu llave de agente en {path}.")
-    print(f"Topes: ${limits['max_article']} por artículo, ${limits['pocket']} por sitio, ${limits['daily_cap']} al día.")
+    print(
+        f"Topes: ${limits['max_article']} por artículo, ${limits['pocket']} por recarga, "
+        f"${limits.get('max_balance', limits['pocket'])} de saldo máximo, ${limits['daily_cap']} al día."
+    )
     print("La primera vez que leas un sitio te llegará un push CoDi a tu celular para cargar el bolsillo de ese sitio.")
     print("Para Claude Code: claude mcp add peaje -- peaje402 mcp")
     return 0
@@ -77,8 +103,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--celular", required=True)
     p.add_argument("--api", required=True, help="URL del backend de Peaje 402")
     p.add_argument("--tope-articulo", default="10")
-    p.add_argument("--bolsillo", default="50", help="cuánto se carga por sitio con cada push")
+    p.add_argument("--bolsillo", default="50", help="máximo por recarga CoDi")
+    p.add_argument("--saldo-maximo", default=None, help="saldo máximo acumulado por sitio")
     p.add_argument("--tope-dia", default="200")
+    p.add_argument("--origen-permitido", action="append", help="origen HTTPS autorizado (repetible)")
+    p.add_argument("--sitio-permitido", action="append", help="site_id autorizado (repetible)")
+    p.add_argument("--allow-insecure-local", action="store_true", help="solo para redes locales aisladas (Docker)")
     p.set_defaults(fn=_init)
     p = sub.add_parser("get", help="lee un artículo y paga si hace falta")
     p.add_argument("url")

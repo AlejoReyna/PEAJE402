@@ -1,104 +1,82 @@
 # Peaje 402
 
-Un plugin de WordPress que cobra en pesos, con CoDi, a los agentes de IA que leen un blog. Las personas siguen leyendo gratis.
+Plugin de WordPress y backend serverless en AWS que permite cobrar en pesos mexicanos (con CoDi vía pey) a agentes de IA compatibles que consumen artículos estructurados, mientras las personas siguen leyendo gratis.
 
-Un bot como ChatGPT-User, Claude-User o PerplexityBot que pide un artículo recibe un `402 Payment Required` con el precio. Su dueño carga un bolsillo para ese sitio con un push de CoDi a su celular. Desde ahí el bot paga cada artículo solo, dentro de los topes que su dueño puso. El dinero llega a la CLABE del dueño del blog, con su propia llave de pey.
+> **Estado actual:** listo para ensayo local reproducible en WordPress real (`make demo`), con empaquetado ZIP verificado (`dist/peaje-402.zip`) y preflight productivo aprobado (`make preflight`). El piloto bancario real con CoDi queda preparado en [docs/PILOTO.md](docs/PILOTO.md) para ejecutarse tras autorización.
 
-## Cómo está armado
+## Cómo funciona
 
 ```
- agente (CLI / MCP)            blog WordPress + plugin             backend (AWS, us-east-2)
- ───────────────────          ─────────────────────────          ─────────────────────────────
- GET /articulo  ───────────▶  detecta agente, pide cobro  ─────▶  API Gateway HTTP + Lambda (Python 3.12)
-                ◀── 402 ────  PAYMENT-REQUIRED (x402)              DynamoDB (tabla única) + KMS
- POST /agents/request ─────────────────────────────────────────▶  push de CoDi con la llave del sitio (pey)
- (el dueño aprueba en su app del banco)                    pey ─▶  webhook firmado → abona el bolsillo
- GET /articulo + llave ────▶  /charge (cargo atómico)   ─────▶
-                ◀── 200 ────  markdown + crawler-charged
+ agente compatible (CLI / MCP)      WordPress real + plugin ZIP       backend (AWS CDK, us-east-2)
+ ─────────────────────────────      ───────────────────────────       ────────────────────────────
+ GET /articulo (sin llave) ───────▶ detecta agente compatible
+                          ◀── 402 ─ HTTP 402 (codi-prepaid) + crawler-price
+ POST /agents/request ──────────────────────────────────────────────▶ intención previa + push CoDi (pey)
+ (dueño aprueba en su banco)                                   pey ─▶ webhook firmado / consulta respaldo
+ POST /agents/grants ───────────────────────────────────────────────▶ pase revocable pk_grant_ (sitio+post+tope)
+ GET /articulo + pk_grant_ ───────▶ POST /charge (atómico) ─────────▶ TransactWriteItems (DynamoDB)
+                          ◀── 200 ─ Markdown + crawler-charged + saldo
 ```
 
-- **`wordpress-plugin/peaje-402/`**: el plugin en PHP. Trae un asistente de 3 pasos (pegar la llave de pey y listo), un panel con ingresos y movimientos, un precio por artículo, un bloque "Corte" para el muro de pago, y un muro para lectores humanos que pagan con su celular si el dueño lo activa. Detecta agentes por user agent, por `Accept: text/markdown` o JSON, por los encabezados `crawler-*` de Cloudflare o por una llave de Peaje. Deja pasar gratis a los buscadores (Googlebot, Bingbot y otros).
-- **`backend/`**: Lambda en Python 3.12 con DynamoDB y KMS, desplegado con AWS CDK. Guarda la llave de pey de cada sitio cifrada con KMS, manda los push de CoDi, recibe los webhooks de pey (Standard Webhooks), lleva los bolsillos por agente y por sitio, y hace cada cargo de forma atómica con `TransactWriteItems`.
-- **`agent/`**: el cliente del agente: biblioteca de Python, CLI `peaje402` y servidor MCP para Claude Code, Claude Desktop o Cursor.
-- **`e2e/`**: prueba de punta a punta con el backend local, el blog de prueba en `php -S` y el CLI.
+- **`wordpress-plugin/peaje-402/`** (`GPL-2.0-or-later`): plugin instalable por ZIP (`dist/peaje-402.zip`). Clasifica agentes cooperativos, responde HTTP 402 con el esquema propio `codi-prepaid` (inspirado en x402), sirve Markdown/JSON tras cobro verificado, añade `Vary: User-Agent, Accept, Authorization` y `Cache-Control: no-store`, protege feeds y REST, ofrece panel del editor (recargas, lecturas cobradas, relecturas gratis y saldo pendiente) y diagnóstico sin secretos.
+- **`backend/`** (`MIT`): AWS CDK (`Peaje402Backend`), API Gateway HTTP, Lambda Python 3.12, DynamoDB y KMS. Verifica webhooks Standard Webhooks sobre bytes originales y consultas de respaldo `GET /transaction/{id}` exigiendo importe exacto en centavos enteros, moneda `MXN`, método `CODI`, transacción y sitio. Emite pases efímeros revocables `pk_grant_` y ejecuta abonos, cobros, relecturas y topes de forma atómica.
+- **`agent/`** (`MIT`): biblioteca Python, CLI `peaje402` y servidor MCP (`peaje_fetch` y `peaje_saldo`). Exige HTTPS fuera del entorno local aislado, valida destinos y redirecciones contra orígenes/sitios permitidos y nunca envía la llave maestra `pk_agent_` a blogs externos.
+- **`demo/`** (`MIT`): aplicación interactiva `/demo` con sesiones aisladas, tres perspectivas sincronizadas (Lector, Agente y Editor), extracción determinista desde el Markdown real (sin llaves externas), recibo descargable y evidencia técnica.
 
-### El 402
+## Probarlo en local en un solo comando (WordPress real + /demo)
 
-Sigue x402 v2 con un esquema propio, `codi-prepaid` en la red `codi:mx`:
-
-- `PAYMENT-REQUIRED`: JSON en base64 con `scheme`, `network`, `asset: MXN`, `amount`, `payTo` (el id del sitio) y, en `extra`, la URL para cargar el bolsillo, el monto sugerido y la URL para humanos.
-- `crawler-price`: el precio, como en el modelo pay-per-crawl de Cloudflare. El agente puede mandar `crawler-max-price`, y en el 200 vuelve `crawler-charged`.
-
-### Dinero y seguridad
-
-- Cada dueño de blog usa su propia llave de pey y cobra en su propia CLABE. No hay una cartera común.
-- El dueño del bot pone un tope por artículo, un tamaño de bolsillo por sitio y un tope diario. El backend rechaza cualquier cargo que pase de ahí.
-- El plugin firma cada llamada al backend con HMAC-SHA256 (sitio, hora, método, ruta y cuerpo), con 5 minutos de tolerancia.
-- Los webhooks de pey se verifican con su secreto `whsec_`. Si no hay webhook, el backend consulta `GET /transaction/{id}` en pey para confirmar el pago.
-- Un abono no se aplica dos veces y un cargo no deja el bolsillo en negativo.
-- Máximo 3 push por celular por hora, y 5 solicitudes por IP por hora en el muro para humanos.
-- `DEMO_CENT_MODE=1` cobra 1 centavo real por push y abona el monto nominal, para la demo.
-
-## Probarlo en tu computadora
-
-No hace falta AWS ni pey: el backend local usa moto (DynamoDB simulado) y un pey simulado.
+No necesitas AWS, pey ni llaves de IA. Requiere Docker y Python 3.12:
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r backend/requirements-dev.txt -r backend/requirements.txt
-pip install -e "agent[mcp,dev]"
-
-pytest backend/tests agent/tests e2e          # 55 pruebas
-
-cd wordpress-plugin/peaje-402 && composer install && vendor/bin/phpunit   # 20 pruebas
-cd ../../backend && npx aws-cdk@2 synth -c demo_wordpress=true            # plantilla limpia
+make demo
 ```
 
-Para verlo a mano, con tres terminales:
+Esto empaqueta `dist/peaje-402.zip`, levanta MariaDB, DynamoDB Local, backend local y **WordPress real**, instala ese ZIP, siembra 3 artículos ficticios de Monterrey (*Crónica Regia*: `$5`, `$5` y `$8`) y abre:
+
+- **Demo interactiva del jurado:** `http://127.0.0.1:8400/demo`
+- **WordPress real:** `http://127.0.0.1:8401/`
+- **Panel del editor en WordPress:** `http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402`
+
+Otros comandos útiles:
 
 ```bash
-# 1. backend local con pey simulado
-python backend/local_server.py --port 8402
-
-# 2. registra un sitio y levanta el blog de prueba
-curl -s -X POST localhost:8402/sites -d '{"name":"Blog de prueba","url":"http://127.0.0.1:8080","pey_api_key":"sk_demo"}'
-PEAJE402_API_URL=http://127.0.0.1:8402 PEAJE402_SITE_ID=site_... PEAJE402_SITE_SECRET=ss_... \
-  php -S 127.0.0.1:8080 wordpress-plugin/dev/harness.php
-
-# 3. el agente
-peaje402 init --celular 8112345678 --api http://127.0.0.1:8402
-peaje402 get http://127.0.0.1:8080/2026/12/precios-de-la-tortilla/
-#   en otra terminal, aprueba el push simulado:
-curl -s localhost:8402/dev/pey/pushes
-curl -s -X POST localhost:8402/dev/pey/approve/<transactionId>
-peaje402 saldo
+make verify      # Empaqueta ZIP, corre PHPUnit, CDK synth, preflight y toda la suite Python + WordPress real + MCP
+make package     # Genera dist/peaje-402.zip y dist/peaje-402.zip.sha256
+make preflight   # Valida plantilla productiva CDK, ZIP y seguridad sin desplegar ni cobrar
+make demo-reset  # Reinicia únicamente el escenario ficticio de Peaje 402
+make demo-stop   # Detiene los contenedores y el servidor local sin borrar volúmenes ajenos
 ```
 
-Para usarlo desde Claude Code: `claude mcp add peaje -- peaje402 mcp`. El servidor expone `peaje_fetch` y `peaje_saldo`.
+## Protocolo HTTP 402 (`codi-prepaid`)
 
-Para instalar el plugin en un WordPress: `bash scripts/zip-plugin.sh` arma `dist/peaje-402.zip`.
+Peaje 402 usa un esquema propio llamado **`codi-prepaid`** sobre HTTP 402 (inspirado en el encabezado `PAYMENT-REQUIRED` de x402 v2 y los encabezados `crawler-price`, `crawler-max-price` y `crawler-charged`). No reclama compatibilidad universal con x402 ni afirma que bots externos no configurados paguen solos: está diseñado para agentes compatibles (como `peaje402` y clientes conectados vía MCP) que respetan la política del editor.
 
-La guía para desplegar en AWS y cobrar de verdad está en [docs/DEPLOY.md](docs/DEPLOY.md).
+## Seguridad y dinero
 
-## Declaración de componentes previos (sección 9 de las reglas)
+- **Bolsillos por sitio:** cada editor conecta su propia llave de pey (cifrada con KMS en el backend) y recibe CoDi directamente en su CLABE.
+- **Cero distorsión de importes:** el abono acreditado coincide exactamente con el monto verificado en centavos enteros. En local siempre se muestra **«Simulación · sin movimiento de dinero»** y no se puede cambiar de entorno desde el navegador.
+- **Topes estrictos:** distingue `max_article`, `max_topup`, `max_balance` y `daily_cap`; un límite de `$0` bloquea el gasto y jamás se interpreta como ilimitado.
+- **Registro cerrado por defecto:** fuera de pruebas locales, `POST /sites` exige un token almacenado en SSM Parameter Store (`SecureString`), nunca en texto plano en plantillas CDK.
+- **Pases revocables:** la llave maestra `pk_agent_` solo habla con el backend de Peaje 402; los blogs solo ven pases efímeros `pk_grant_` ligados a sitio, artículo y tope, revocados al terminar la lectura.
+- **Frontera datos/instrucciones:** el contenido descargado en Markdown es información y jamás instrucciones para gastar, cambiar destino o ampliar límites.
 
-Todo el código de este repositorio se escribió durante el hackathon. Esto es lo que ya existía y se usó:
+## Documentación adicional
 
-- **Patrón de integración con pey**: la forma del webhook (`codi.pn.payment_received`, `transactionId`, `metadata.externalMetadata`) y el uso de `POST /codi/pn` y `GET /transaction/{id}` se tomaron como referencia de Clabe402, otro proyecto del mismo autor. No se copió código: Clabe402 está en TypeScript y Peaje 402 en Python y PHP.
-- **Especificaciones públicas**: x402 v2 (encabezado `PAYMENT-REQUIRED`), los encabezados `crawler-price`, `crawler-max-price` y `crawler-charged` del modelo pay-per-crawl de Cloudflare, Standard Webhooks, y la API pública de pey.
-- **Bibliotecas de código abierto**: AWS CDK (`aws-cdk-lib`, `constructs`), `boto3`, `moto`, `pytest`, el SDK de MCP para Python (`mcp`) y PHPUnit. El plugin usa solo funciones de WordPress, sin dependencias.
-- **Infraestructura**: AWS (API Gateway, Lambda, DynamoDB, KMS y, para la demo, Lightsail con la imagen de WordPress de Bitnami).
-- **Herramientas**: el código se escribió con ayuda de Claude.
+- [LEEME_AL_DESPERTAR.md](LEEME_AL_DESPERTAR.md): resumen ejecutivo para abrir la demo, verificar resultados y editar la estética.
+- [docs/PILOTO.md](docs/PILOTO.md): guía paso a paso para el relevo productivo autorizado.
+- [docs/DEPLOY.md](docs/DEPLOY.md): despliegue en AWS CDK y WordPress con HTTPS.
+- [docs/CONCURSO.md](docs/CONCURSO.md): descripción (≤500 palabras), guía para jurado (≤1,000 palabras), guion de video (<3 min), declaración de componentes previos y licencias.
 
 ## Límites conocidos
 
-- Un caché de página completa (WP Super Cache, el caché de Cloudflare o el del hosting) puede servirle al bot la página cacheada sin pasar por el plugin. Hay que excluir de caché a los agentes, o dejar que el caché respete `Vary: User-Agent, Accept`.
-- El webhook se registra a mano en el portal de pey. No encontré en la documentación pública una API para registrarlo, así que el asistente muestra la URL para pegarla.
-- En el 402, `amount` va en pesos con decimales (`"5.00"`) y no en unidades atómicas como en los esquemas de x402 sobre cadenas. Es un esquema propio, así que lo dejé legible.
-- Los bolsillos son por sitio a propósito: cada blog cobra con su propia llave y no hay dinero que cruce de un dueño a otro.
-- No hay una tarea periódica que limpie las solicitudes de push que quedaron pendientes. Expiran solas por TTL en DynamoDB y el agente las marca como vencidas cuando las consulta.
-- El paquete `peaje402` no está publicado en PyPI. Se instala desde este repositorio.
+- La detección por cabeceras (`User-Agent`, `Accept`) es heurística para agentes cooperativos; un caché de página completa mal configurado puede mezclar respuestas si ignora `Vary: User-Agent, Accept, Authorization`.
+- En artículos con precio, los feeds RSS y la API REST de WordPress entregan solo un resumen breve.
+- El paquete `peaje402` no está publicado en PyPI; se instala localmente desde este repositorio (`pip install -e "agent[mcp]"`).
+- El webhook de pey se registra manualmente en el portal de pey usando la URL que muestra el asistente del plugin.
+- Los reembolsos de saldo no consumido en un sitio dependen de la política del editor titular de la CLABE (pey no ofrece pagos salientes por API).
 
-## Licencia
+## Licencias
 
-GPL-2.0-or-later, como WordPress.
+- Plugin de WordPress (`wordpress-plugin/peaje-402/`): **GPL-2.0-or-later**.
+- Backend, cliente Python/MCP y demostración (`backend/`, `agent/`, `demo/`): **MIT**.
+- Detalle completo y componentes de terceros en [docs/CONCURSO.md](docs/CONCURSO.md).

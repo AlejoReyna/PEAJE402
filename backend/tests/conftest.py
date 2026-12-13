@@ -37,7 +37,7 @@ def ddb():
 
 @pytest.fixture
 def settings():
-    return Settings(public_url="https://api.test")
+    return Settings(public_url="https://api.test", environment="simulation", allow_open_registration=True)
 
 
 @pytest.fixture
