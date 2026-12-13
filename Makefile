@@ -1,4 +1,4 @@
-.PHONY: demo demo-reset demo-stop package preflight verify test-python test-php test-cdk
+.PHONY: visual demo demo-reset demo-stop package preflight verify test-python test-php test-cdk
 
 VENV_PY := .venv/bin/python
 PYTEST := .venv/bin/pytest
@@ -19,6 +19,10 @@ preflight:
 	bash scripts/preflight.sh
 
 test-php:
+	@# Instala PHPUnit (solo desarrollo, según composer.lock) si aún no existe vendor/.
+	test -x wordpress-plugin/peaje-402/vendor/bin/phpunit || docker run --rm --user "$$(id -u):$$(id -g)" \
+		-v "$$(pwd)/wordpress-plugin/peaje-402:/app" -w /app \
+		composer:2 install --no-interaction --no-progress --prefer-dist
 	docker run --rm --user "$$(id -u):$$(id -g)" \
 		-v "$$(pwd)/wordpress-plugin/peaje-402:/app" -w /app \
 		wordpress:cli-php8.3 php vendor/bin/phpunit
@@ -35,3 +39,7 @@ verify: package test-php test-cdk preflight
 	$(PYTEST) backend/tests agent/tests e2e -v
 	$(VENV_PY) scripts/verify-browser.py
 	echo "Verificación completa aprobada."
+
+visual:
+	@# Revisión visual: 5 tamaños x 2 vueltas con la demo encendida (make demo). Requiere Playwright y Chromium.
+	$(VENV_PY) scripts/verify-browser.py

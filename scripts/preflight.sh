@@ -7,7 +7,7 @@ echo "=== Preflight Peaje 402 (sin acceso productivo ni despliegues) ==="
 
 echo "1. Verificando paquete ZIP y checksum SHA-256..."
 bash scripts/zip-plugin.sh
-(cd dist && if command -v shasum >/dev/null; then shasum -a 256 -c peaje-402.zip.sha256; else sha256sum -c peaje-402.zip.sha256; fi)
+if command -v shasum >/dev/null; then shasum -a 256 -c dist/peaje-402.zip.sha256; else sha256sum -c dist/peaje-402.zip.sha256; fi
 
 echo "2. Verificando que la plantilla de configuración no contiene secretos reales..."
 test -f .env.production.example

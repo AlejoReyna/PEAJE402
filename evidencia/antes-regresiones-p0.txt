@@ -1,0 +1,11 @@
+FAILED backend/tests/test_money_p0.py::test_contest_defaults_are_unified - As...
+FAILED backend/tests/test_money_p0.py::test_topup_uses_current_balance_and_price
+FAILED backend/tests/test_money_p0.py::test_topup_refuses_when_room_cannot_cover_price
+FAILED backend/tests/test_money_p0.py::test_local_cancel_then_bank_approval_still_credits
+FAILED backend/tests/test_money_p0.py::test_abandoned_request_blocks_second_push_while_bank_can_still_pay
+FAILED backend/tests/test_money_p0.py::test_confirmed_payment_over_balance_cap_is_held_not_lost
+FAILED backend/tests/test_money_p0.py::test_official_webhook_shape_credits_exact_amount
+FAILED backend/tests/test_money_p0.py::test_ambiguous_push_is_reused_never_second_push
+FAILED backend/tests/test_money_p0.py::test_stuck_initiating_intent_becomes_ambiguous_not_second_push
+FAILED backend/tests/test_money_p0.py::test_concurrent_requests_send_exactly_one_push[24]
+10 failed, 5 passed in 2.70s
