@@ -114,7 +114,7 @@
   function btnStartLabel() {
     if (!state || !state.budget) return C.primaryAction;
     const topup = parseFloat(state.budget.topup || "10");
-    return topup === 10 ? C.primaryAction : `Dale $${state.budget.topup} al agente`;
+    return topup === 10 ? C.primaryAction : `Dale $${state.budget.topup} a un agente`;
   }
 
   function render() {
@@ -196,6 +196,36 @@
       .join("");
 
     $("receipt-actions").hidden = state.phase !== "completed";
+
+    // Prueba de contenido real (fragmento, fuente y versión firmada por WordPress)
+    const proofs = Object.values(state.content_proofs || {});
+    $("proofs-mount").hidden = proofs.length === 0;
+    $("proofs-items").innerHTML = proofs
+      .map(
+        (p) => `<div class="plan-card proof-card">
+          <span class="badge badge-ok">Artículo ${esc(p.key)} · cobrado $${esc(p.charged)}</span>
+          <h3>${esc(p.title)}</h3>
+          <p class="muted"><strong>Fuente:</strong> <a href="${esc(p.source_url)}" target="_blank" rel="noopener">post ${esc(p.post_id)} en WordPress</a><br>
+          <strong>Versión:</strong> <code>${esc(p.content_version || "sin versión")}</code> · ${esc(p.chars)} caracteres</p>
+          <blockquote class="fragment">${esc(p.fragment)}</blockquote>
+        </div>`
+      )
+      .join("");
+
+    // Experimentos
+    $("exp-results").innerHTML = (state.experiments || [])
+      .map((x) => {
+        const ok = !x.content_delivered && (x.charged === "0.00" || !x.charged);
+        return `<p class="exp-result" data-ok="${ok ? "1" : "0"}"><strong>Agente con pase inventado · ${esc(x.title)}:</strong>
+          WordPress respondió <code>HTTP ${esc(x.http_status)}</code>${x.reason ? ` (<code>${esc(x.reason)}</code>)` : ""},
+          ${x.content_delivered ? "entregó el artículo" : "no entregó el artículo"} y cobró $${esc(x.charged || "0.00")}.</p>`;
+      })
+      .join("");
+
+    if (state.site && state.site.wp_url) {
+      $("discovery-link").href = state.site.wp_url.replace(/\/$/, "") + "/.well-known/peaje402.json";
+      $("discovery-link-wrap").hidden = false;
+    }
 
     // Perspectiva Lector
     const humanMount = $("human-status-mount");
@@ -286,7 +316,28 @@
     }
 
     $("session-ref").textContent = `Sesión aislada ${state.session_ref}`;
+
+    // La caseta escucha este evento y reproduce solo los pasos nuevos que devolvió el servidor.
+    window.dispatchEvent(new CustomEvent("peaje:state", { detail: state }));
   }
+
+  // Calculadora: proyección hipotética, sin datos medidos.
+  function renderCalc() {
+    const reads = Math.max(0, parseInt($("calc-reads").value, 10) || 0);
+    const price = Math.max(0, parseFloat($("calc-price").value) || 0);
+    const rr = Math.min(100, Math.max(0, parseFloat($("calc-reread").value) || 0));
+    const paid = Math.round(reads * (1 - rr / 100));
+    const total = paid * price;
+    $("calc-out").textContent =
+      `Proyección: ${paid} lecturas cobradas × $${price.toFixed(2)} = $${total.toFixed(2)} MXN al mes. ` +
+      "Hipotético: depende de cuántos agentes compatibles lleguen y paguen.";
+  }
+  ["calc-reads", "calc-price", "calc-reread"].forEach((id) => $(id).addEventListener("input", renderCalc));
+  renderCalc();
+
+  $("btn-exp-unauthorized").addEventListener("click", () =>
+    api("POST", "/demo/api/experiment/unauthorized", { article_key: "A" })
+  );
 
   // Navegación por pestañas con clic y teclado (Left/Right/Home/End)
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));

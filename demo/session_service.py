@@ -70,6 +70,27 @@ def _is_local_catalog(catalog: dict) -> bool:
     return all(h in ("127.0.0.1", "localhost", "::1") or "." not in h for h in hosts if h)
 
 
+def _content_proof(art: dict, res) -> dict:
+    """Prueba de que el contenido es real: fragmento, fuente y versión que firmó WordPress."""
+    body_lines = [
+        ln.strip() for ln in (res.text or "").splitlines()
+        if ln.strip() and not ln.startswith("#") and not ln.strip().startswith("<http")
+    ]
+    # Evita la nota editorial en cursivas para mostrar un fragmento del cuerpo.
+    body_lines = [ln for ln in body_lines if not ln.startswith("_")] or body_lines
+    fragment = (body_lines[0] if body_lines else "")[:220]
+    return {
+        "key": art["key"],
+        "title": art["title"],
+        "source_url": art["url"],
+        "post_id": res.post_id or str(art.get("post_id", "")),
+        "content_version": res.content_version,
+        "fragment": fragment,
+        "chars": len(res.text or ""),
+        "charged": res.charged,
+    }
+
+
 @dataclass
 class DemoSession:
     session_id: str
@@ -99,6 +120,8 @@ class DemoSession:
     reread_count: int = 0
     topup_total: str = "0.00"
     topup_count: int = 0
+    proofs: dict[str, dict] = field(default_factory=dict)
+    experiments: list[dict] = field(default_factory=list)
 
 
 class DemoService:
@@ -110,7 +133,8 @@ class DemoService:
         self.local_wp_admin_url = local_wp_admin_url
         self._lock = threading.RLock()
         self._sessions: dict[str, DemoSession] = {}
-        self._phone_seq = 100000
+        # Arranque aleatorio: tras reiniciar el servidor no se repiten celulares ya usados en la última hora.
+        self._phone_seq = secrets.randbelow(900000)
 
     def load_catalog(self) -> dict:
         data = json.loads(self.catalog_path.read_text(encoding="utf-8"))
@@ -189,14 +213,30 @@ class DemoService:
         pockets = [p for p in me.get("pockets", []) if p.get("site_id") == catalog["site_id"]]
         session.balance = pockets[0]["balance"] if pockets else "0.00"
 
-    def _add_step(self, session: DemoSession, title: str, detail: str, *, status: str = "ok", cost: str | None = None, balance: str | None = None) -> None:
+    def _add_step(
+        self,
+        session: DemoSession,
+        title: str,
+        detail: str,
+        *,
+        status: str = "ok",
+        cost: str | None = None,
+        balance: str | None = None,
+        event: str | None = None,
+        article: str | None = None,
+    ) -> None:
+        # «event» es el tipo de suceso real que la caseta animada representa.
+        # La caseta no usa temporizadores propios: solo reproduce estos eventos.
         session.steps.append({
+            "seq": len(session.steps) + 1,
             "at": int(time.time()),
             "title": title,
             "detail": detail,
             "status": status,
             "cost": cost,
             "balance": balance if balance is not None else session.balance,
+            "event": event,
+            "article": article,
         })
 
     def _add_evidence(self, session: DemoSession, item: dict) -> None:
@@ -259,6 +299,8 @@ class DemoService:
                     f"WordPress respondió HTTP {session.human_check['status']} con HTML completo, $0.00, sin login ni push.",
                     cost="0.00",
                     balance="0.00",
+                    event="human_free",
+                    article="A",
                 )
 
             # 2. Alta del agente aislado para esta sesión (solo si no existe)
@@ -316,6 +358,8 @@ class DemoService:
                 status="warn",
                 cost="0.00",
                 balance=session.balance,
+                event="agent_402",
+                article="A",
             )
 
             # 4. Solicitar recarga CoDi simulada (o reutilizar si ya hay una abierta)
@@ -349,6 +393,7 @@ class DemoService:
                 status="pending",
                 cost="0.00",
                 balance=session.balance,
+                event="codi_push",
             )
             return self.view(session)
 
@@ -435,6 +480,7 @@ class DemoService:
                 status="ok",
                 cost="+" + poll_data["amount"],
                 balance=session.balance,
+                event="codi_paid",
             )
 
             # 3. Ejecutar el encargo real del agente con Peaje.get (pases revocables pk_grant_):
@@ -475,6 +521,7 @@ class DemoService:
                 status="rejected",
                 cost="0.00",
                 balance=session.balance,
+                event="codi_rejected",
             )
             return self.view(session)
 
@@ -524,6 +571,8 @@ class DemoService:
                 status="ok",
                 cost="0.00",
                 balance=session.balance,
+                event="reread",
+                article="A",
             )
 
         # 3.3 Intentar Artículo C ($8) -> debe ser rechazado por tope por artículo ($5) antes de recargar o gastar
@@ -540,6 +589,18 @@ class DemoService:
             balance=session.balance,
             total_spent=session.today_spent,
             reread_info=session.reread,
+        )
+        self._add_step(
+            session,
+            "Encargo terminado",
+            (
+                f"El agente gastó ${session.today_spent} de ${session.topup_total} recargados con "
+                f"{session.topup_count} sola aprobación CoDi. Saldo final: ${session.balance}."
+            ),
+            status="ok",
+            cost="0.00",
+            balance=session.balance,
+            event="done",
         )
         session.phase = "completed"
         return self.view(session)
@@ -572,6 +633,8 @@ class DemoService:
                 status="rejected",
                 cost="0.00",
                 balance=session.balance,
+                event="blocked_price",
+                article=key,
             )
             return
         except engine.PeajeError as exc:
@@ -598,6 +661,8 @@ class DemoService:
                 status="rejected",
                 cost="0.00",
                 balance=session.balance,
+                event="blocked_budget",
+                article=key,
             )
             return
 
@@ -605,6 +670,7 @@ class DemoService:
         if res.charged not in ("0.00", "0"):
             session.charged_reads += 1
         session.markdown_by_key[key] = res.text
+        session.proofs[key] = _content_proof(art, res)
         plan = extract_plan(key, art["url"], res.text, res.charged)
         session.plans[key] = plan
         for ev in res.trace:
@@ -624,7 +690,57 @@ class DemoService:
             status="ok",
             cost="-" + res.charged,
             balance=session.balance,
+            event="charge",
+            article=key,
         )
+
+    def unauthorized_agent(self, session: DemoSession, article_key: str = "A") -> dict:
+        """Experimento: un agente presenta un pase inventado. WordPress no entrega el artículo ni cobra."""
+        catalog = self.load_catalog()
+        if article_key not in catalog["articles"]:
+            raise ValueError("Artículo fuera del catálogo autorizado.")
+        art = catalog["articles"][article_key]
+        fake = "pk_grant_" + secrets.token_hex(16)
+        status, body, headers = _http_raw(
+            "GET",
+            art["url"],
+            headers={
+                "User-Agent": engine.USER_AGENT,
+                "Accept": "text/markdown",
+                "Authorization": "Bearer " + fake,
+                "X-Peaje-Authorization": "Bearer " + fake,
+            },
+        )
+        reason = ""
+        try:
+            data = json.loads(body) or {}
+            first = (data.get("accepts") or [{}])[0]
+            reason = str((first.get("extra") or {}).get("reason") or data.get("reason") or "")
+        except ValueError:
+            reason = ""
+        delivered = status == 200 or body.lstrip().startswith("# " + art["title"][:20])
+        result = {
+            "kind": "unauthorized_agent",
+            "article_key": article_key,
+            "title": art["title"],
+            "http_status": status,
+            "reason": reason,
+            "charged": headers.get("crawler-charged", "0.00"),
+            "content_delivered": delivered,
+            "at": int(time.time()),
+        }
+        with self._lock:
+            session.experiments.insert(0, result)
+            del session.experiments[8:]
+            self._add_evidence(session, {
+                "actor": "agente_sin_permiso",
+                "method": "GET",
+                "path": "/" + art["slug"] + "/",
+                "http_status": status,
+                "decision": reason or None,
+                "note": "Pase inventado: WordPress no entrega el artículo y no se cobra nada",
+            })
+        return self.view(session)
 
     # ------------------------------------------------------------ vista y recibo
     def receipt(self, session: DemoSession) -> dict:
@@ -643,6 +759,7 @@ class DemoService:
             "sources_paid": [p.to_dict() for p in session.plans.values()],
             "reread_free": session.reread,
             "sources_rejected": session.skipped,
+            "content_proofs": list(session.proofs.values()),
             "totals": {
                 "bank_topups_mxn": session.topup_total,
                 "consumed_mxn": session.today_spent,
@@ -650,7 +767,10 @@ class DemoService:
                 "charged_reads": session.charged_reads,
                 "free_rereads": session.reread_count,
             },
-            "accounting_note": "La recarga es el ingreso bancario del editor; los consumos descuentan ese saldo.",
+            "accounting_note": (
+                "El único dinero que llega al banco del editor es la recarga CoDi aprobada. "
+                "Los consumos descuentan ese saldo; no son un segundo ingreso."
+            ),
             "technical_references": [
                 {
                     "actor": e.get("actor"),
@@ -702,6 +822,8 @@ class DemoService:
             "steps": session.steps,
             "comparison": session.comparison,
             "markdown_previews": {k: v[:900] for k, v in session.markdown_by_key.items()},
+            "content_proofs": session.proofs,
+            "experiments": session.experiments,
             "editor": {
                 "scope_note": "Vista de solo lectura acotada exclusivamente a tu sesión actual (sin exponer wp-admin, tokens ni otros visitantes).",
                 "topups_total": session.topup_total,

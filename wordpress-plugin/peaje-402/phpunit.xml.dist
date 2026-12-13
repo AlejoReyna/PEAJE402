@@ -6,6 +6,7 @@
       <file>tests/X402Test.php</file>
       <file>tests/MarkdownTest.php</file>
       <file>tests/GateTest.php</file>
+      <file>tests/DiscoveryTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>

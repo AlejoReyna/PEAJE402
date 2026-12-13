@@ -89,6 +89,7 @@ class Peaje402_Plugin {
 		add_filter( 'get_the_excerpt', array( $this, 'protect_listing_excerpt' ), 99, 2 );
 		add_filter( 'the_content', array( $this, 'protect_listing_content' ), 98 );
 		add_action( 'rest_api_init', array( $this, 'routes' ) );
+		add_action( 'parse_request', array( $this, 'maybe_well_known' ), 0 );
 		add_action( 'init', array( $this, 'register_block' ) );
 		add_action( 'init', array( $this, 'register_meta' ) );
 		add_action( 'wp_enqueue_scripts', array( $this, 'assets' ) );
@@ -365,9 +366,67 @@ class Peaje402_Plugin {
 		register_rest_route( 'peaje402/v1', '/reader/topup/(?P<id>req_[0-9a-f]{28})', array(
 			'methods' => 'GET', 'callback' => array( $this, 'rest_topup_status' ), 'permission_callback' => '__return_true',
 		) );
+		register_rest_route( 'peaje402/v1', '/discovery', array(
+			'methods' => 'GET', 'callback' => array( $this, 'rest_discovery' ), 'permission_callback' => '__return_true',
+		) );
 		register_rest_route( 'peaje402/v1', '/reader/unlock', array(
 			'methods' => 'POST', 'callback' => array( $this, 'rest_unlock' ), 'permission_callback' => array( $this, 'same_origin' ),
 		) );
+	}
+
+	/**
+	 * Documento de descubrimiento: cómo paga un agente en este sitio.
+	 * Es el esquema propio de Peaje 402 (codi-prepaid), no un estándar global.
+	 * No incluye secretos, llaves ni datos de lectores.
+	 */
+	public static function discovery_document( array $s = null ) {
+		$s         = $s ? $s : self::settings();
+		$connected = ! empty( $s['site_id'] ) && ! empty( $s['api_url'] );
+		$announced = ! empty( $s['public_api_url'] ) ? $s['public_api_url'] : $s['api_url'];
+		$api       = rtrim( (string) $announced, '/' );
+		return array(
+			'protocol'         => 'peaje402-codi-prepaid',
+			'version'          => PEAJE402_VERSION,
+			'note'             => 'Esquema propio de Peaje 402 sobre HTTP 402. No es un estándar global ni usa blockchain.',
+			'connected'        => $connected,
+			'site_id'          => $connected ? (string) $s['site_id'] : '',
+			'currency'         => 'MXN',
+			'humans'           => 'free',
+			'default_price'    => Peaje402_Money::fmt( (int) $s['price_cents'] ),
+			'pocket_topup'     => Peaje402_Money::fmt( (int) $s['topup_cents'] ),
+			'payment_method'   => 'CoDi (push de cobro vía pey)',
+			'formats'          => array( 'text/markdown', 'application/json' ),
+			'price_header'     => 'crawler-price',
+			'max_price_header' => 'crawler-max-price',
+			'endpoints'        => $connected ? array(
+				'signup'  => $api . '/agents',
+				'request' => $api . '/agents/request',
+				'grants'  => $api . '/agents/grants',
+			) : new stdClass(),
+			'rereads'          => 'Releer un artículo ya pagado por la misma cuenta es gratis.',
+		);
+	}
+
+	public function rest_discovery() {
+		$res = rest_ensure_response( self::discovery_document() );
+		$res->header( 'Cache-Control', 'public, max-age=300' );
+		return $res;
+	}
+
+	/** Sirve /.well-known/peaje402.json sin depender de reglas de reescritura. */
+	public function maybe_well_known( $wp ) {
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$path = (string) wp_parse_url( $uri, PHP_URL_PATH );
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		if ( rtrim( $home, '/' ) . '/.well-known/peaje402.json' !== $path ) {
+			return;
+		}
+		status_header( 200 );
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'Cache-Control: public, max-age=300' );
+		header( 'X-Content-Type-Options: nosniff' );
+		echo Peaje402_X402::json( self::discovery_document() ); // phpcs:ignore WordPress.Security.EscapeOutput
+		exit;
 	}
 
 	/** Las cookies van con SameSite=Lax; además rechazamos POST de otro origen. */

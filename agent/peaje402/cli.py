@@ -1,4 +1,4 @@
-"""peaje402 init | get URL | saldo | mcp"""
+"""peaje402 init | precio URL | get URL | saldo | mcp"""
 from __future__ import annotations
 
 import argparse
@@ -75,6 +75,19 @@ def _get(args) -> int:
     return 0
 
 
+def _precio(args) -> int:
+    try:
+        q = engine.Peaje().quote(args.url)
+    except engine.PeajeError as exc:
+        print("✋ " + str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(q, ensure_ascii=False, indent=2))
+    else:
+        print(("✅ " if q.get("within_limit") else "✋ ") + q["message"])
+    return 0
+
+
 def _saldo(args) -> int:
     try:
         data = engine.Peaje().balance()
@@ -115,6 +128,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-price", default=None, help="tope para este artículo (no puede pasar el de tu cuenta)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_get)
+    p = sub.add_parser("precio", help="consulta el precio de un artículo sin pagar ni recargar")
+    p.add_argument("url")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_precio)
     sub.add_parser("saldo", help="tus bolsillos por sitio").set_defaults(fn=_saldo)
     sub.add_parser("mcp", help="servidor MCP por stdio (Claude Code, Claude Desktop, Cursor)").set_defaults(fn=_mcp)
     args = parser.parse_args(argv)

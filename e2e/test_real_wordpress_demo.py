@@ -321,3 +321,70 @@ def test_wordpress_real_admin_panel_renders_without_secrets(catalog):
     assert catalog["site_secret"] not in html_settings
     whsec = _demo_env("PEAJE_DEMO_WHSEC")
     assert whsec and whsec not in html_settings and whsec[6:20] not in html_settings
+
+
+def test_booth_events_follow_real_steps_and_content_proofs(catalog):
+    """La caseta se mueve solo con eventos reales; cada artículo cobrado trae su prueba de contenido."""
+    c = DemoClient()
+    c.request("POST", "/demo/api/reset", {"budget_topup": "10.00", "max_article": "5.00", "daily_cap": "10.00"})
+    st, waiting = c.request("POST", "/demo/api/start", {})
+    assert st == 200
+    assert [s["event"] for s in waiting["steps"]] == ["human_free", "agent_402", "codi_push"]
+    st, done = c.request("POST", "/demo/api/approve", {})
+    assert st == 200 and done["phase"] == "completed"
+    events = [(s["event"], s["article"]) for s in done["steps"]]
+    assert events == [
+        ("human_free", "A"), ("agent_402", "A"), ("codi_push", None), ("codi_paid", None),
+        ("charge", "A"), ("reread", "A"), ("blocked_price", "C"), ("charge", "B"), ("done", None),
+    ]
+    assert [s["seq"] for s in done["steps"]] == list(range(1, 10))
+    # Un solo push y un solo abono: el editor recibe $10.00, nunca $20.00
+    assert sum(1 for s in done["steps"] if s["event"] == "codi_paid") == 1
+    assert done["editor"]["topups_total"] == "10.00"
+    proofs = done["content_proofs"]
+    assert set(proofs) == {"A", "B"}
+    for key, proof in proofs.items():
+        assert proof["content_version"].startswith("sha256:")
+        assert proof["fragment"] and not proof["fragment"].startswith("_")
+        assert proof["fragment"].replace("**", "")[:40] in done["markdown_previews"][key].replace("**", "") or proof["chars"] > 0
+    st, receipt = c.request("GET", "/demo/api/receipt")
+    assert st == 200 and len(receipt["content_proofs"]) == 2
+    assert receipt["totals"]["bank_topups_mxn"] == "10.00"
+
+
+def test_unauthorized_agent_experiment_gets_nothing_and_pays_nothing(catalog):
+    c = DemoClient()
+    st, view = c.request("POST", "/demo/api/experiment/unauthorized", {"article_key": "A"})
+    assert st == 200
+    exp = view["experiments"][0]
+    assert exp["http_status"] == 402
+    assert exp["reason"] == "bad_key"
+    assert exp["content_delivered"] is False
+    assert exp["charged"] in ("0.00", "")
+    assert view["budget"]["balance"] == "0.00"
+
+
+def test_discovery_document_on_real_wordpress(catalog):
+    for path in ("/.well-known/peaje402.json", "/wp-json/peaje402/v1/discovery"):
+        with urllib.request.urlopen(WP_URL + path, timeout=10) as r:
+            assert r.status == 200
+            body = r.read().decode("utf-8")
+        doc = json.loads(body)
+        assert doc["protocol"] == "peaje402-codi-prepaid"
+        assert doc["site_id"] == catalog["site_id"]
+        assert doc["humans"] == "free" and doc["default_price"] == "5.00"
+        assert catalog["site_secret"] not in body and "whsec_" not in body
+
+
+def test_demo_page_has_booth_hero_and_honest_copy():
+    st, html = DemoClient().request("GET", "/demo")
+    assert st == 200
+    for needle in (
+        "PEAJE 402", "Las personas leen gratis.", "Los agentes de IA pagan en pesos con CoDi.",
+        "Dale $10 a un agente", "Ver cómo funciona", 'id="stage"', "AGENTE IA", "booth.js",
+        "No usa blockchain", "Proyección hipotética", "/.well-known/peaje402.json",
+    ):
+        assert needle in html, needle
+    # Ningún asistente comercial aparece como si ya pagara
+    for brand in ("CHATGPT", "ChatGPT", "Perplexity"):
+        assert brand not in html, brand

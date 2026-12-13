@@ -54,6 +54,7 @@ class Result:
     paid: bool = False
     site_id: str = ""
     post_id: str = ""
+    content_version: str = ""
     trace: list[dict] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -255,6 +256,44 @@ class Peaje:
         self.poll_every = poll_every
 
     # ------------------------------------------------------------------ API
+    def quote(self, url: str) -> dict:
+        """Consulta el precio sin pagar, sin pedir pase y sin iniciar ninguna recarga."""
+        target = validate_url(
+            url,
+            allowed_origins=self.config.allowed_origins,
+            allow_insecure_local=self.config.allow_insecure_local,
+            require_allowed_origin=True,
+        )
+        limit = cents(self.config.max_article)
+        probe = self._fetch_blog(target, None, "text/markdown", grant_token=None)
+        if probe.status != 402:
+            return {"url": probe.url, "status": probe.status, "paid": False, "price": "0.00",
+                    "within_limit": True, "message": "Este artículo no pide pago a agentes."}
+        option = parse_payment_required(probe)
+        if not option:
+            return {"url": probe.url, "status": 402, "paid": True, "supported": False,
+                    "message": "El sitio pide pago, pero no acepta Peaje 402 (codi-prepaid)."}
+        extra = option.get("extra") or {}
+        price = cents(option.get("amount", "0"))
+        within = price <= limit
+        return {
+            "url": probe.url,
+            "status": 402,
+            "paid": True,
+            "supported": True,
+            "site_id": str(option.get("payTo", "")),
+            "title": str(extra.get("title", "")),
+            "price": fmt(price),
+            "currency": "MXN",
+            "max_article": fmt(limit),
+            "within_limit": within,
+            "pocket_topup": str(extra.get("pocket_topup", "")),
+            "message": (
+                f"Cuesta ${fmt(price)} MXN; tu tope por artículo es ${fmt(limit)}."
+                + ("" if within else " No lo compraría.")
+            ),
+        }
+
     def get(self, url: str, max_price: str | None = None, accept: str = "text/markdown") -> Result:
         target = validate_url(
             url,
@@ -450,12 +489,10 @@ class Peaje:
             require_allowed_origin=False,
         )
 
-    def _fetch_blog(self, url: str, limit: int, accept: str, *, grant_token: str | None) -> _Response:
-        headers = {
-            "Accept": accept,
-            "User-Agent": USER_AGENT,
-            "crawler-max-price": fmt(limit),
-        }
+    def _fetch_blog(self, url: str, limit: int | None, accept: str, *, grant_token: str | None) -> _Response:
+        headers = {"Accept": accept, "User-Agent": USER_AGENT}
+        if limit is not None:
+            headers["crawler-max-price"] = fmt(limit)
         if grant_token:
             headers["Authorization"] = "Bearer " + grant_token
             headers["X-Peaje-Authorization"] = "Bearer " + grant_token
@@ -497,6 +534,9 @@ class Peaje:
             charged=charged or "0.00",
             balance=resp.headers.get("x-peaje-balance", ""),
             paid=charged is not None,
+            site_id=resp.headers.get("x-peaje-site", ""),
+            post_id=resp.headers.get("x-peaje-post", ""),
+            content_version=resp.headers.get("x-peaje-content-version", ""),
         )
 
     def _topup(self, option: dict, price: int) -> dict:

@@ -5,9 +5,9 @@
 
 window.PEAJE_COPY = {
   brand: "Peaje 402",
-  tagline: "Los artículos son gratis para las personas. Los agentes de IA compatibles pagan en pesos con CoDi.",
+  tagline: "Un plugin de WordPress: cuando un agente de IA compatible pide un artículo, el sitio responde HTTP 402 con el precio en pesos y el dueño del agente aprueba un cobro CoDi una sola vez.",
   whoPays: "Quién cobra: el editor de Crónica Regia recibe en su CLABE vía CoDi (pey). Quién controla el gasto: el dueño del agente fija el presupuesto y el tope por fuente.",
-  primaryAction: "Dale $10 al agente",
+  primaryAction: "Dale $10 a un agente",
   secondaryAction: "Leer artículo como persona (gratis)",
   approveWebhook: "Aprobar CoDi simulado",
   approvePoll: "Recuperar recarga sin webhook",
@@ -23,7 +23,7 @@ window.PEAJE_COPY = {
   applyBudgetAction: "Aplicar presupuesto y reiniciar",
   phases: {
     ready: "Listo para empezar",
-    awaiting_approval: "Esperando aprobación CoDi simulada",
+    awaiting_approval: "Esperando que el dueño apruebe el cobro CoDi",
     completed: "Recorrido completado",
     rejected: "Push rechazado · puedes volver a intentar",
     error: "Error en un servicio · puedes reanudar",

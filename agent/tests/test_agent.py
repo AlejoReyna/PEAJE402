@@ -360,3 +360,29 @@ def test_config_written_private_from_creation(home, monkeypatch):
 def test_version_is_0_2_0():
     import peaje402
     assert peaje402.__version__ == "0.2.0"
+
+
+def test_quote_reads_price_without_backend_grant_or_topup(monkeypatch):
+    calls = []
+
+    def fake_http(method, url, headers, body=None, **kwargs):
+        calls.append((method, url, dict(headers)))
+        if url.startswith("https://api.mio"):
+            raise AssertionError("consultar precio jamás llama al backend")
+        assert "Authorization" not in headers and "X-Peaje-Authorization" not in headers
+        payload = {"x402Version": 2, "accepts": [{**OPTION, "amount": "8.00", "extra": {"title": "Artículo C"}}]}
+        return engine._Response(402, {"crawler-price": "8.00"}, json.dumps(payload).encode(), url)
+
+    monkeypatch.setattr(engine, "_http", fake_http)
+    cfg = Config(api_url="https://api.mio", agent_key="pk_agent_12345678901234567890")
+    q = engine.Peaje(cfg).quote("https://blog.test/c")
+    assert q["price"] == "8.00" and q["within_limit"] is False and q["title"] == "Artículo C"
+    assert "No lo compraría" in q["message"]
+    assert len(calls) == 1 and "crawler-max-price" not in calls[0][2]
+
+
+def test_quote_free_article(monkeypatch):
+    monkeypatch.setattr(engine, "_http", lambda *a, **k: engine._Response(200, {}, b"# hola", a[1]))
+    cfg = Config(api_url="https://api.mio", agent_key="pk_agent_12345678901234567890")
+    q = engine.Peaje(cfg).quote("https://blog.test/gratis")
+    assert q["paid"] is False and q["price"] == "0.00"

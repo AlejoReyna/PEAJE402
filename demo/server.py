@@ -167,6 +167,9 @@ def make_handler(service: DemoService):
                     return self._json(200, service.approve_and_run(session, via_webhook=True), set_sid=set_sid)
                 if path == "/demo/api/approve-poll":
                     return self._json(200, service.approve_and_run(session, via_webhook=False), set_sid=set_sid)
+                if path == "/demo/api/experiment/unauthorized":
+                    key = str(body.get("article_key") or "A")
+                    return self._json(200, service.unauthorized_agent(session, key), set_sid=set_sid)
                 if path == "/demo/api/reject":
                     return self._json(200, service.reject_pending(session), set_sid=set_sid)
                 if path == "/demo/api/reset":
