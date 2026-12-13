@@ -79,9 +79,15 @@ class Peaje402_Plugin {
 		add_action( 'template_redirect', array( $this, 'maybe_gate_agent' ), 0 );
 		add_filter( 'wp_headers', array( $this, 'add_cache_separation_headers' ), 20 );
 		add_filter( 'the_content', array( $this, 'maybe_cut_for_people' ), 20 );
-		add_filter( 'rest_prepare_post', array( $this, 'protect_rest' ), 10, 3 );
+		foreach ( self::post_types() as $type ) {
+			add_filter( 'rest_prepare_' . $type, array( $this, 'protect_rest' ), 10, 3 );
+		}
 		add_filter( 'the_content_feed', array( $this, 'protect_feed' ), 99 );
 		add_filter( 'the_excerpt_rss', array( $this, 'protect_feed' ), 99 );
+		add_filter( 'the_excerpt_embed', array( $this, 'protect_feed' ), 99 );
+		// Archivos, búsqueda y portada: a un agente solo se le entrega el resumen de los artículos de pago.
+		add_filter( 'get_the_excerpt', array( $this, 'protect_listing_excerpt' ), 99, 2 );
+		add_filter( 'the_content', array( $this, 'protect_listing_content' ), 98 );
 		add_action( 'rest_api_init', array( $this, 'routes' ) );
 		add_action( 'init', array( $this, 'register_block' ) );
 		add_action( 'init', array( $this, 'register_meta' ) );
@@ -111,11 +117,15 @@ class Peaje402_Plugin {
 	}
 
 	public function maybe_gate_agent() {
-		if ( ! is_singular( self::post_types() ) || is_preview() || current_user_can( 'edit_posts' ) ) {
+		if ( ! is_singular( self::post_types() ) || is_preview() ) {
 			return;
 		}
 		$post = get_queried_object();
 		if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status || post_password_required( $post ) ) {
+			return;
+		}
+		// Solo quien puede editar ESTE artículo lo ve sin peaje (no cualquier usuario con edit_posts).
+		if ( current_user_can( 'edit_post', $post->ID ) ) {
 			return;
 		}
 		$s    = self::settings();
@@ -200,6 +210,9 @@ class Peaje402_Plugin {
 			if ( isset( $data['content'] ) ) {
 				$data['content']['rendered']  = '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>';
 				$data['content']['protected'] = true;
+				if ( isset( $data['excerpt'] ) ) {
+					$data['excerpt']['rendered'] = '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>';
+				}
 				$data['peaje402']             = array(
 					'price'    => Peaje402_Money::fmt( self::price_for( $post->ID ) ),
 					'currency' => 'MXN',
@@ -220,12 +233,41 @@ class Peaje402_Plugin {
 		return $content;
 	}
 
+	/** ¿La petición actual parece de un agente? (heurística cooperativa, igual que en el artículo). */
+	private function is_agent_request() {
+		static $memo = null;
+		if ( null === $memo ) {
+			$who  = self::detector( self::settings() )->classify( self::request_headers() );
+			$memo = ! empty( $who['agent'] );
+		}
+		return $memo;
+	}
+
+	public function protect_listing_excerpt( $excerpt, $post = null ) {
+		$post = get_post( $post );
+		if ( is_singular() || ! $post || self::price_for( $post->ID ) <= 0 || current_user_can( 'edit_post', $post->ID ) ) {
+			return $excerpt;
+		}
+		return $this->is_agent_request() ? Peaje402_Markdown::summary( $post->post_content ) : $excerpt;
+	}
+
+	public function protect_listing_content( $content ) {
+		if ( $this->rendering_full || is_singular() || is_feed() ) {
+			return $content;
+		}
+		$post = get_post();
+		if ( ! $post || self::price_for( $post->ID ) <= 0 || current_user_can( 'edit_post', $post->ID ) ) {
+			return $content;
+		}
+		return $this->is_agent_request() ? '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>' : $content;
+	}
+
 	// ------------------------------------------------------------------ personas
 
 	public function maybe_cut_for_people( $content ) {
 		$s = self::settings();
 		if ( $this->rendering_full || 'all' !== $s['mode'] || ! is_singular( self::post_types() ) || ! in_the_loop()
-			|| ! is_main_query() || current_user_can( 'edit_posts' ) || empty( $s['site_id'] ) ) {
+			|| ! is_main_query() || current_user_can( 'edit_post', get_the_ID() ) || empty( $s['site_id'] ) ) {
 			return $content;
 		}
 		$post  = get_post();

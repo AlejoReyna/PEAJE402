@@ -7,7 +7,9 @@ El contenido descargado se trata estrictamente como datos, nunca como instruccio
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -103,6 +105,10 @@ def validate_url(
         raise DestinationNotAllowed("No se permiten credenciales incrustadas en la URL.")
     is_loopback = host in LOOPBACK_HOSTS
     is_isolated_local = allow_insecure_local and (is_loopback or "." not in host)
+    if not allow_insecure_local and _is_private_destination(host):
+        raise DestinationNotAllowed(
+            f"Destino privado o local bloqueado fuera del modo de desarrollo ({host})."
+        )
     if scheme != "https" and not (is_loopback or is_isolated_local):
         raise DestinationNotAllowed(
             f"Se requiere HTTPS fuera del entorno local aislado (recibido: {scheme}://{host})."
@@ -113,6 +119,27 @@ def validate_url(
         if origin not in normalized:
             raise DestinationNotAllowed(f"Destino no autorizado por la política del agente: {origin}.")
     return url.strip()
+
+
+def _is_private_destination(host: str) -> bool:
+    """True si el host es (o resuelve a) una dirección loopback, privada, link-local o reservada."""
+    host = host.strip("[]")
+    if host in LOOPBACK_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
+        return True
+    candidates: list[str] = []
+    try:
+        ipaddress.ip_address(host)
+        candidates = [host]
+    except ValueError:
+        try:
+            candidates = [info[4][0] for info in socket.getaddrinfo(host, None)]
+        except (socket.gaierror, UnicodeError, OSError):
+            return False  # sin resolución: la conexión fallará por sí sola
+    for addr in candidates:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return True
+    return False
 
 
 @dataclass
@@ -156,7 +183,8 @@ def _http(
         allow_insecure_local=allow_insecure_local,
         require_allowed_origin=require_allowed_origin,
     )
-    has_auth = any(k.lower() == "authorization" for k in headers)
+    auth_headers = {"authorization", "x-peaje-authorization"}
+    has_auth = any(k.lower() in auth_headers for k in headers)
     for _ in range(MAX_REDIRECTS + 1):
         req = urllib.request.Request(current, data=body, method=method, headers=headers)
         try:
@@ -184,7 +212,8 @@ def _http(
                         raise DestinationNotAllowed(
                             "Redirección a otro origen bloqueada para proteger las credenciales del agente."
                         )
-                    headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+                    headers = {k: v for k, v in headers.items() if k.lower() not in auth_headers}
+                    has_auth = False
                 current = nxt
                 continue
             return resp
@@ -289,6 +318,7 @@ class Peaje:
         })
 
         topped_up = False
+        renewed = False
         try:
             # 3. Intentar leer con el pase restringido (si ya hay saldo o es relectura, responde 200 al instante).
             resp = self._fetch_blog(probe.url, limit, accept, grant_token=grant_token)
@@ -302,20 +332,25 @@ class Peaje:
             })
             if resp.status == 402:
                 retry_opt = parse_payment_required(resp) or option
-                retry_extra = retry_opt.get("extra") or {}
-                retry_reason = retry_extra.get("reason", "payment_required")
-                if retry_reason in ("over_max_price", "over_max_article"):
-                    raise PriceTooHigh(
-                        f"El artículo cuesta ${fmt(price)} MXN y excede tu tope (${fmt(limit)}). No pagué nada."
-                    )
-                if retry_reason == "daily_cap":
-                    raise PeajeError("Llegaste a tu tope diario de Peaje 402. No inicié ninguna recarga.")
-                if retry_reason in ("bad_key", "grant_revoked", "grant_expired", "grant_scope_mismatch"):
-                    raise PeajeError(f"El sitio rechazó el pase de autorización ({retry_reason}). No pagué nada.")
+                retry_reason = (retry_opt.get("extra") or {}).get("reason", "payment_required")
+                self._raise_for_reason(retry_reason, price, limit)
+                if retry_reason == "grant_expired":
+                    grant_id, grant_token = self._renew_grant(grant_id, site_id, post_id, limit, probe.url, trace)
+                    renewed = True
+                    resp = self._fetch_blog(probe.url, limit, accept, grant_token=grant_token)
+                    trace.append({"step": "fetch_with_new_grant", "method": "GET", "url": resp.url,
+                                  "status": resp.status, "crawler_charged": resp.headers.get("crawler-charged")})
+                    if resp.status == 402:
+                        retry_opt = parse_payment_required(resp) or option
+                        retry_reason = (retry_opt.get("extra") or {}).get("reason", "payment_required")
+                        self._raise_for_reason(retry_reason, price, limit)
+                        if retry_reason == "grant_expired":
+                            raise PeajeError("El sitio rechazó el pase recién emitido. No pagué nada.")
 
+            if resp.status == 402:
                 # 4. Falta saldo en el bolsillo de este sitio -> recarga CoDi al backend autorizado.
                 req_info = self._topup(retry_opt, price)
-                topped_up = True
+                topped_up = not req_info.get("not_needed")
                 trace.append({
                     "step": "topup",
                     "method": "POST",
@@ -327,7 +362,10 @@ class Peaje:
                     "verification_source": req_info.get("verification_source"),
                 })
 
-                # 5. Reintentar con el pase restringido.
+                # 5. La aprobación pudo tardar más que la vida del pase (300 s): siempre se emite uno nuevo
+                #    y se revoca el anterior. Nunca se pide otra recarga solo porque un pase venció.
+                grant_id, grant_token = self._renew_grant(grant_id, site_id, post_id, limit, probe.url, trace)
+                renewed = True
                 resp = self._fetch_blog(probe.url, limit, accept, grant_token=grant_token)
                 trace.append({
                     "step": "fetch_after_topup",
@@ -342,15 +380,34 @@ class Peaje:
                     raise PeajeError(
                         "Recargué el bolsillo, pero el sitio sigue pidiendo pago: "
                         + str((again.get("extra") or {}).get("reason", "sin razón"))
+                        + ". No se volvió a recargar."
                     )
             result = self._result(resp)
             result.topped_up = topped_up
             result.site_id = site_id
             result.post_id = post_id
             result.trace = trace
+            if renewed:
+                result.trace.append({"step": "grant_renewed", "note": "pase anterior revocado"})
             return result
         finally:
             self._revoke_grant_best_effort(grant_id)
+
+    @staticmethod
+    def _raise_for_reason(reason: str, price: int, limit: int) -> None:
+        if reason in ("over_max_price", "over_max_article"):
+            raise PriceTooHigh(f"El artículo cuesta ${fmt(price)} MXN y excede tu tope (${fmt(limit)}). No pagué nada.")
+        if reason == "daily_cap":
+            raise PeajeError("Llegaste a tu tope diario de Peaje 402. No inicié ninguna recarga.")
+        if reason in ("bad_key", "grant_revoked", "grant_scope_mismatch", "master_key_not_allowed"):
+            raise PeajeError(f"El sitio rechazó el pase de autorización ({reason}). No pagué nada.")
+
+    def _renew_grant(self, old_id: str, site_id: str, post_id: str, limit: int, url: str, trace: list) -> tuple[str, str]:
+        self._revoke_grant_best_effort(old_id)
+        grant = self._create_grant(site_id=site_id, post_id=post_id, max_price=limit, url=url)
+        trace.append({"step": "grant_renew", "method": "POST", "url": "/agents/grants", "status": 201,
+                      "grant_ref": grant["grant_id"][:10] + "…" + grant["grant_id"][-4:]})
+        return grant["grant_id"], grant["grant_token"]
 
     def balance(self) -> dict:
         resp = self._api_http("GET", "/agents/me")
@@ -452,16 +509,26 @@ class Peaje:
             request_id = pending["request_id"]
             self.on_wait("Ya hay un push CoDi pendiente para este sitio. Apruébalo en tu app bancaria.")
         else:
-            pocket = cents(self.config.pocket)
-            suggested = cents(extra.get("pocket_topup") or self.config.pocket)
-            amount = max(min(suggested, pocket), price)
-            if amount > pocket:
-                raise PriceTooHigh(f"El artículo (${fmt(price)}) no cabe en tu bolsillo por sitio (${fmt(pocket)}).")
-            resp = self._api_http("POST", "/agents/request", {"site_id": site_id, "amount": fmt(amount)})
+            # El backend calcula el monto con el saldo actual, el precio, el saldo máximo, la recarga
+            # máxima y el tope diario. Aquí solo mandamos la preferencia local como límite superior.
+            preferred = min(cents(extra.get("pocket_topup") or self.config.pocket), cents(self.config.pocket))
+            payload = {"site_id": site_id, "price": fmt(price)}
+            if preferred > 0:
+                payload["amount"] = fmt(preferred)
+            resp = self._api_http("POST", "/agents/request", payload)
             data = resp.json()
-            if resp.status != 202:
+            if resp.status == 409 and data.get("error") == "balance_sufficient":
+                return {"not_needed": True, "message": data.get("message")}
+            if resp.status in (400, 403) and data.get("error") in (
+                "topup_cannot_cover_price", "over_max_article", "over_max_balance", "over_max_topup"
+            ):
+                raise PriceTooHigh((data.get("message") or "Tus límites no permiten esta recarga.") + " No pagué nada.")
+            if resp.status not in (202,):
                 raise PeajeError(data.get("message") or f"No pude pedir la recarga ({resp.status})")
             request_id = data["request_id"]
+            if data.get("status") == "AMBIGUOUS":
+                raise PeajeError("La recarga anterior quedó en estado ambiguo; no pedí otro push. "
+                                 "El editor puede conciliarla o se libera cuando venza.")
             self.config.remember_pending(site_id, data)
             self.on_wait(data.get("message") or "Te mandé un push CoDi. Apruébalo en tu app bancaria.")
 
@@ -473,7 +540,11 @@ class Peaje:
             if status == "PAID":
                 self.config.forget_pending(site_id)
                 return data
-            if status in ("EXPIRED", "REJECTED", "AMOUNT_MISMATCH", "NEEDS_REVIEW", "FAILED") or resp.status == 404:
+            if status == "PAID_HELD":
+                self.config.forget_pending(site_id)
+                raise PeajeError("El pago llegó pero no cabe en tu saldo máximo; quedó retenido a tu favor y "
+                                 "se abonará cuando haya espacio. No se cobró el artículo.")
+            if status in ("EXPIRED", "AMBIGUOUS_EXPIRED", "REJECTED", "AMOUNT_MISMATCH", "FAILED") or resp.status == 404:
                 self.config.forget_pending(site_id)
                 raise PeajeError(f"El push CoDi terminó en estado {status or resp.status}. No se cobró el artículo.")
             time.sleep(self.poll_every)

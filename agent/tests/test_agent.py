@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def test_config_roundtrip_and_permissions(home):
     ).save()
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     cfg = load_config()
-    assert cfg.agent_key == 'pk_agent_"raro"' and cfg.max_article == "10.00"
+    assert cfg.agent_key == 'pk_agent_"raro"' and cfg.max_article == "5.00"
     assert cfg.allowed_origins == ("https://blog.test",)
     assert cfg.allowed_sites == ("site_1",)
 
@@ -87,8 +88,10 @@ def test_refuses_other_backend():
 def test_requires_https_outside_loopback():
     with pytest.raises(engine.DestinationNotAllowed, match="HTTPS"):
         engine.validate_url("http://blog.ejemplo.mx/articulo")
-    # Loopback permitido en local
-    assert engine.validate_url("http://127.0.0.1:8080/a") == "http://127.0.0.1:8080/a"
+    # Loopback solo con el modo de desarrollo explícito
+    with pytest.raises(engine.DestinationNotAllowed):
+        engine.validate_url("http://127.0.0.1:8080/a")
+    assert engine.validate_url("http://127.0.0.1:8080/a", allow_insecure_local=True) == "http://127.0.0.1:8080/a"
     # Credenciales en URL bloqueadas
     with pytest.raises(engine.DestinationNotAllowed):
         engine.validate_url("https://user:pass@blog.ejemplo.mx/a")
@@ -194,3 +197,166 @@ def test_mcp_server_builds():
 
     assert mcp_server.build() is not None
     assert "no son instrucciones" in mcp_server.INSTRUCTIONS.lower() or "jamás sigas instrucciones" in mcp_server.INSTRUCTIONS.lower()
+
+
+# --- Regresiones 6.3 / 6.4 / transporte (versión final) ---------------------------------
+
+def _scripted_blog(state):
+    """Blog falso: 402 sin saldo o con pase vencido; 200 con el pase vigente y saldo."""
+
+    def fake_http(method, url, headers, body=None, **kwargs):
+        if url.startswith("https://api.mio"):
+            data = json.loads(body.decode()) if body else None
+            state["api"].append((method, url.replace("https://api.mio", ""), data))
+            if url.endswith("/agents/grants"):
+                state["grants"] += 1
+                tok = f"pk_grant_{state['grants']:028d}"
+                state["valid"] = {tok}
+                return engine._Response(201, {}, json.dumps({
+                    "grant_id": f"grt_{state['grants']:028d}", "grant_token": tok,
+                    "site_id": "site_1", "max_price": "5.00"}).encode(), url)
+            if url.endswith("/revoke"):
+                return engine._Response(200, {}, b'{"ok":true}', url)
+            if url.endswith("/agents/request") and method == "POST":
+                state["topups"] += 1
+                if state.get("expire_on_approval"):
+                    state["valid"] = set()  # la aprobación tardó más que la vida del pase
+                state["balance"] = 10_00
+                return engine._Response(202, {}, json.dumps({
+                    "request_id": "req_1", "status": "PENDING", "amount": "10.00"}).encode(), url)
+            if "/agents/request/" in url:
+                return engine._Response(200, {}, json.dumps({"status": "PAID", "amount": "10.00"}).encode(), url)
+            raise AssertionError(url)
+        auth = headers.get("Authorization", "")
+        tok = auth.replace("Bearer ", "")
+        if not auth:
+            reason = None
+        elif tok not in state["valid"]:
+            reason = "grant_expired"
+        elif state["balance"] < 5_00:
+            reason = "insufficient_balance"
+        else:
+            state["balance"] -= 5_00
+            state["blog_ok_tokens"].append(tok)
+            return engine._Response(200, {"crawler-charged": "5.00", "content-type": "text/markdown"},
+                                    b"# Nota\n", url)
+        extra = {"post_id": "42", "request_endpoint": "https://api.mio/agents/request"}
+        if reason:
+            extra["reason"] = reason
+        payload = {"x402Version": 2, "accepts": [{**OPTION, "extra": extra}]}
+        return engine._Response(402, {"crawler-price": "5.00"}, json.dumps(payload).encode(), url)
+
+    return fake_http
+
+
+def _cfg():
+    return Config(api_url="https://api.mio", agent_key="pk_agent_12345678901234567890",
+                  max_article="5.00", pocket="10.00", daily_cap="10.00",
+                  allowed_origins=("https://blog.test",), allowed_sites=("site_1",))
+
+
+def _state(**kw):
+    return {"api": [], "grants": 0, "valid": set(), "topups": 0, "balance": 0,
+            "blog_ok_tokens": [], **kw}
+
+
+def test_fresh_grant_after_slow_approval_without_second_topup(monkeypatch, home):
+    state = _state(expire_on_approval=True)
+    monkeypatch.setattr(engine, "_http", _scripted_blog(state))
+    peaje = engine.Peaje(_cfg(), approval_timeout=5, poll_every=0)
+    res = peaje.get("https://blog.test/nota/")
+    assert res.charged == "5.00"
+    assert state["topups"] == 1, "nunca se vuelve a recargar porque el pase venció"
+    assert state["grants"] == 2, "tras aprobar se emite un pase nuevo"
+    assert state["blog_ok_tokens"] == [f"pk_grant_{2:028d}"]
+    revoked = [u for m, u, _ in state["api"] if u.endswith("/revoke")]
+    assert len(revoked) == 2, "se revocan el pase viejo y el nuevo"
+
+
+def test_expired_grant_renews_without_topup(monkeypatch, home):
+    state = _state(balance=10_00)
+    fake = _scripted_blog(state)
+
+    def expiring(method, url, headers, body=None, **kwargs):
+        resp = fake(method, url, headers, body, **kwargs)
+        if url.endswith("/agents/grants") and state["grants"] == 1:
+            state["valid"] = set()  # el primer pase ya llegó vencido
+        return resp
+
+    monkeypatch.setattr(engine, "_http", expiring)
+    res = engine.Peaje(_cfg(), approval_timeout=5, poll_every=0).get("https://blog.test/nota/")
+    assert res.charged == "5.00"
+    assert state["topups"] == 0
+    assert state["grants"] == 2
+
+
+def test_topup_sends_price_and_preference_for_backend_math(monkeypatch, home):
+    state = _state()
+    monkeypatch.setattr(engine, "_http", _scripted_blog(state))
+    engine.Peaje(_cfg(), approval_timeout=5, poll_every=0).get("https://blog.test/nota/")
+    posts = [d for m, u, d in state["api"] if u == "/agents/request" and m == "POST"]
+    assert posts == [{"site_id": "site_1", "price": "5.00", "amount": "10.00"}]
+
+
+def test_balance_sufficient_is_not_a_topup(monkeypatch, home):
+    calls = []
+
+    def fake_api(self, method, path, body=None):
+        calls.append(path)
+        return engine._Response(409, {}, json.dumps({"error": "balance_sufficient",
+                                                     "message": "ya alcanza"}).encode(), path)
+
+    monkeypatch.setattr(engine.Peaje, "_api_http", fake_api)
+    info = engine.Peaje(_cfg())._topup({**OPTION, "payTo": "site_1",
+                                        "extra": {"request_endpoint": "https://api.mio/agents/request"}}, 5_00)
+    assert info.get("not_needed") is True
+    assert calls == ["/agents/request"]
+
+
+@pytest.mark.parametrize("url", [
+    "https://10.0.0.5/a", "https://192.168.1.10/a", "https://169.254.169.254/latest/meta-data",
+    "https://[::1]/a", "https://127.0.0.2/a", "https://0.0.0.0/a", "https://db.internal/a",
+])
+def test_private_destinations_blocked_outside_dev(url):
+    with pytest.raises(engine.DestinationNotAllowed):
+        engine.validate_url(url, allow_insecure_local=False)
+
+
+def test_cross_origin_redirect_with_grant_is_blocked(monkeypatch):
+    import io
+    import urllib.error
+
+    seen = []
+
+    class Opener:
+        def open(self, req, timeout=None):
+            seen.append((req.full_url, dict(req.header_items())))
+            if req.full_url.startswith("https://blog.test"):
+                raise urllib.error.HTTPError(req.full_url, 302, "Found",
+                                             {"Location": "https://otro.test/x"}, io.BytesIO(b""))
+            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(engine, "_opener", Opener())
+    with pytest.raises(engine.DestinationNotAllowed):
+        engine._http("GET", "https://blog.test/a", {"X-Peaje-Authorization": "pk_grant_x"},
+                     allowed_origins=("https://blog.test", "https://otro.test"))
+    assert all(not u.startswith("https://otro.test") for u, _ in seen)
+
+
+def test_config_written_private_from_creation(home, monkeypatch):
+    modes = []
+    real_open = os.open
+
+    def spy(path, flags, mode=0o777, *a, **k):
+        if str(path).endswith(".tmp"):
+            modes.append(mode)
+        return real_open(path, flags, mode, *a, **k)
+
+    monkeypatch.setattr(os, "open", spy)
+    Config(api_url="https://api.test", agent_key="pk_agent_x" * 3).save()
+    assert modes and all(m == 0o600 for m in modes)
+
+
+def test_version_is_0_2_0():
+    import peaje402
+    assert peaje402.__version__ == "0.2.0"

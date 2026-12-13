@@ -191,6 +191,7 @@ def test_agent_pays_with_one_push_then_rereads_free(stack):
         "--api", stack["api"],
         "--origen-permitido", stack["blog"],
         "--sitio-permitido", stack["site"]["site_id"],
+        "--allow-insecure-local",
     ]) == 0
 
     waits = []
@@ -199,24 +200,24 @@ def test_agent_pays_with_one_push_then_rereads_free(stack):
         waits.append(message)
         status, pushes = http("GET", stack["api"] + "/dev/pey/pushes")
         tx = next(iter(pushes))
-        assert pushes[tx]["phone"] == "8112345678" and pushes[tx]["amount_cents"] == 5000
+        assert pushes[tx]["phone"] == "8112345678" and pushes[tx]["amount_cents"] == 1000
         threading.Timer(0.3, lambda: http("POST", stack["api"] + f"/dev/pey/approve/{tx}")).start()
 
     peaje = engine.Peaje(on_wait=approve, poll_every=0.2)
     result = peaje.get(stack["blog"] + ARTICLE)
     assert waits and "8112345678"[-4:] in waits[0]
-    assert result.topped_up and result.charged == "5.00" and result.balance == "45.00"
+    assert result.topped_up and result.charged == "5.00" and result.balance == "5.00"
     assert result.text.startswith("# Por qué subió la tortilla en Monterrey")
     assert "## El maíz" in result.text and "- Menos agua" in result.text
 
     again = engine.Peaje(on_wait=lambda m: pytest.fail("no debía pedir otro push")).get(stack["blog"] + ARTICLE)
-    assert again.charged == "0.00" and again.balance == "45.00"
+    assert again.charged == "0.00" and again.balance == "5.00"
 
     free = engine.Peaje().get(stack["blog"] + "/2026/12/gratis/")
     assert not free.paid
 
     me = engine.Peaje().balance()
-    assert me["pockets"][0]["balance"] == "45.00" and me["today_spent"] == "5.00"
+    assert me["pockets"][0]["balance"] == "5.00" and me["today_spent"] == "5.00"
 
 
 def test_price_over_limit_is_refused_without_paying(stack):
@@ -231,7 +232,7 @@ def test_mcp_tool_text(stack):
 
     text = mcp_server.fetch_text(stack["blog"] + ARTICLE)
     assert text.startswith("[Peaje 402] Ya lo habías pagado")
-    assert "Blog de prueba: $45.00" in mcp_server.saldo_text()
+    assert "Blog de prueba: $5.00" in mcp_server.saldo_text()
 
 
 def test_creator_stats(stack):
@@ -250,5 +251,5 @@ def test_creator_stats(stack):
     )
     stats = json.loads(urllib.request.urlopen(req).read())
     assert stats["agents"] == {"total": "5.00", "charges": 1, "rereads": 2}
-    assert stats["topups"] == {"total": "50.00", "count": 1}
-    assert stats["pending_balance"] == "45.00"
+    assert stats["topups"] == {"total": "10.00", "count": 1}
+    assert stats["pending_balance"] == "5.00"

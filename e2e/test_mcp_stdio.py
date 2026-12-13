@@ -80,6 +80,7 @@ def test_mcp_stdio_client_invokes_real_tools_against_wordpress(tmp_path):
         daily_cap="10.00",
         allowed_origins=(catalog["wp_url"],),
         allowed_sites=(site_id,),
+        allow_insecure_local=True,  # stack local de la demo (loopback)
     ).save(isolated_home / "config.toml")
 
     # 3. Invocar el servidor real `peaje402 mcp` por transporte stdio

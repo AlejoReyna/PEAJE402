@@ -31,10 +31,10 @@ class Config:
     api_url: str
     agent_key: str
     phone: str = ""            # enmascarado, solo para mostrar
-    max_article: str = "10.00"
-    pocket: str = "50.00"
+    max_article: str = "5.00"
+    pocket: str = "10.00"
     max_balance: str = ""
-    daily_cap: str = "200.00"
+    daily_cap: str = "10.00"
     allowed_origins: tuple[str, ...] = ()
     allowed_sites: tuple[str, ...] = ()
     allow_insecure_local: bool = False
@@ -62,10 +62,7 @@ class Config:
                 lines.append(f'{key} = "{str(value).lower()}"')
             else:
                 lines.append(f'{key} = "{_escape(str(value))}"')
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        _write_private(path, "\n".join(lines) + "\n")
         return path
 
     # Solicitudes de recarga pendientes: para no mandar dos pushes por el mismo sitio.
@@ -100,10 +97,7 @@ def _load_state() -> dict:
 def _save_state(state: dict) -> None:
     path = home() / "pending.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    _write_private(path, json.dumps(state))
 
 
 class NotConfigured(Exception):
@@ -117,10 +111,10 @@ def load_config(path: Path | None = None) -> Config:
         return Config(
             api_url=env_api,
             agent_key=env_key,
-            max_article=os.environ.get("PEAJE402_MAX_ARTICLE", "10.00"),
-            pocket=os.environ.get("PEAJE402_POCKET", "50.00"),
+            max_article=os.environ.get("PEAJE402_MAX_ARTICLE", "5.00"),
+            pocket=os.environ.get("PEAJE402_POCKET", "10.00"),
             max_balance=os.environ.get("PEAJE402_MAX_BALANCE", ""),
-            daily_cap=os.environ.get("PEAJE402_DAILY_CAP", "200.00"),
+            daily_cap=os.environ.get("PEAJE402_DAILY_CAP", "10.00"),
             allowed_origins=_parse_csv(os.environ.get("PEAJE402_ALLOWED_ORIGINS", "")),
             allowed_sites=_parse_csv(os.environ.get("PEAJE402_ALLOWED_SITES", "")),
             allow_insecure_local=os.environ.get("PEAJE402_ALLOW_INSECURE_LOCAL", "") in ("1", "true", "yes"),
@@ -136,3 +130,24 @@ def load_config(path: Path | None = None) -> Config:
 
 
 PHONE = re.compile(r"^[0-9]{10}$")
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Escribe con permisos 0600 desde la creación (nunca existe una copia legible por otros)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

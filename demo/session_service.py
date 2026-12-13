@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,6 +66,11 @@ def _http_raw(method: str, url: str, headers: dict | None = None, timeout: float
 
 
 @dataclass
+def _is_local_catalog(catalog: dict) -> bool:
+    hosts = {urllib.parse.urlsplit(catalog.get(k) or "").hostname or "" for k in ("wp_url", "api_public_url")}
+    return all(h in ("127.0.0.1", "localhost", "::1") or "." not in h for h in hosts if h)
+
+
 class DemoSession:
     session_id: str
     created_at: float
@@ -170,6 +176,8 @@ class DemoService:
             daily_cap=session.daily_cap,
             allowed_origins=(catalog["wp_url"],),
             allowed_sites=(catalog["site_id"],),
+            # Solo la demo local (todo en loopback / red de Docker) usa el modo de desarrollo explícito.
+            allow_insecure_local=_is_local_catalog(catalog),
         )
 
     def _sync_agent_balance(self, session: DemoSession, catalog: dict) -> None:
