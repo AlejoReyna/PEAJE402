@@ -1,0 +1,83 @@
+body {
+  background-color: #ffffff;
+  color: #0f172a;
+  font-family: "Inter", sans-serif;
+  overflow-x: hidden;
+}
+
+@keyframes dashFlow {
+  to {
+    stroke-dashoffset: -40;
+  }
+}
+
+.lane-flow-green {
+  stroke-dasharray: 6 14;
+  animation: dashFlow 1.5s linear infinite;
+}
+
+.lane-flow-orange {
+  stroke-dasharray: 6 14;
+  animation: dashFlow 1.8s linear infinite;
+}
+
+@keyframes scanPulse {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.scanner-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: scanPulse 0.95s ease-out infinite;
+}
+
+@keyframes subtleFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.float-slow {
+  animation: subtleFloat 3.6s ease-in-out infinite;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.landing-sim-banner {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: #fffbeb;
+  border-bottom: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: center;
+  padding: 0.45rem 1rem;
+}
+
+.landing-sim-banner + header {
+  top: 2.25rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lane-flow-green,
+  .lane-flow-orange,
+  .float-slow,
+  .scanner-ring {
+    animation: none;
+  }
+}

@@ -4,7 +4,13 @@
 
 ## 1. Descripción del proyecto (≤ 500 palabras)
 
-**Peaje 402** es un plugin de WordPress con backend serverless en AWS (CDK, API Gateway HTTP, Lambda en Python 3.12, DynamoDB y KMS) que permite a medios y creadores mexicanos cobrar en pesos mexicanos mediante CoDi (vía pey) a los agentes de inteligencia artificial compatibles que leen sus artículos, mientras las personas siguen leyendo gratis en el navegador.
+**Si la IA se queda con la visita, ¿cómo cobra quien publicó la información?**
+
+Antes, para comparar dos planes en Monterrey, abrías dos artículos. Hoy puedes pedirle la comparación a un agente y quedarte en el chat. El medio hizo el trabajo y quizá nunca reciba tu visita.
+
+[Pay Per Crawl de Cloudflare](https://blog.cloudflare.com/introducing-pay-per-crawl/) ya permite a los editores anunciar un precio de acceso a rastreadores de IA. **Peaje 402** explora qué pasa cuando quien consulta es un agente que trabaja por encargo y tiene un presupuesto en pesos mexicanos.
+
+«Investiga por mí. Tienes diez pesos para este medio y puedes gastar hasta cinco por fuente». El editor fija precios desde WordPress. La persona autoriza una recarga CoDi vía pey. El agente compatible decide qué puede comprar y entrega una comparación con su recibo. El sitio sigue abierto para los lectores.
 
 Cuando una persona abre un artículo de WordPress, recibe el HTML completo sin cargo, sin inicio de sesión y sin notificaciones bancarias. Cuando un agente de IA compatible solicita el mismo artículo en formato estructurado (`Accept: text/markdown` o `application/json`), el plugin responde `HTTP 402 Payment Required` usando el esquema propio `codi-prepaid` (inspirado en x402) junto con el encabezado `crawler-price`, anunciando el precio exacto del artículo y el sitio receptor.
 
@@ -70,12 +76,12 @@ Verás cómo un mismo artículo en un WordPress real es gratuito para una person
 
 | Tiempo | En pantalla | Voz en off |
 |---|---|---|
-| **0:00 – 0:15** | Pantalla dividida: navegador humano abriendo el Artículo A en WordPress real vs. vista del agente en `/demo`. | **«Este artículo es gratis para mí. Mi agente tiene diez pesos para investigar. Vamos a ver cuánto gasta.»** |
-| **0:15 – 0:35** | Persona hace scroll por el artículo completo gratis (`HTTP 200`, `$0`). Al lado, el agente pide el mismo enlace y recibe `HTTP 402 · $5.00 MXN` (`codi-prepaid`). | «Para cualquier persona el blog sigue abierto y gratuito. Pero cuando un agente compatible pide el artículo en Markdown, el plugin de WordPress responde HTTP 402 con el precio y el sitio del editor.» |
+| **0:00 – 0:15** | Pantalla dividida: navegador humano abriendo el Artículo A en WordPress real vs. vista del agente en `/demo`. | **«Si mi agente lee dos artículos y me responde aquí, el periódico quizá nunca reciba mi visita. ¿Cómo le pagamos por la información sin cerrar el sitio a sus lectores?»** |
+| **0:15 – 0:35** | Persona hace scroll por el artículo completo gratis (`HTTP 200`, `$0`). Al lado, el agente pide el mismo enlace y recibe `HTTP 402 · $5.00 MXN` (`codi-prepaid`). | «Cloudflare ya permite poner precio al acceso de rastreadores con Pay Per Crawl. Aquí empezamos con un encargo. Mi agente tiene diez pesos para investigar y un tope de cinco por fuente. WordPress le anuncia el primer precio con HTTP 402.» |
 | **0:35 – 1:05** | Solicitud CoDi de `$10.00 MXN` → **[ESPACIO PARA EVIDENCIA PRODUCTIVA AUTORIZADA: push CoDi real en celular y aprobación bancaria / en ensayo local: botón «Aprobar CoDi simulado» con webhook firmado]** → abono confirmado de `$10.00`. | «El dueño del agente autoriza una sola recarga CoDi de diez pesos vía pey hacia la CLABE del editor. En cuanto llega el webhook firmado —o la consulta de respaldo— el bolsillo queda en diez pesos.» |
 | **1:05 – 1:45** | Flujo en vivo: Artículo A (`-$5`, saldo `$5`), relectura de A (`$0`), intento de Artículo C de `$8` (rechazado por tope `$5`), lectura de Artículo B (`-$5`, saldo `$0`, sin segundo push) y comparación generada desde el Markdown. | «Con un pase revocable por sitio y artículo, el agente compra el primer plan por cinco pesos, relee gratis si lo necesita, rechaza una guía de ocho pesos porque pasa su tope y compra la segunda fuente sin pedir otro push. Con el texto real responde cuánto cuesta cada plan y cuál empieza antes.» |
 | **1:45 – 2:15** | Panel real de WordPress (`Peaje 402 · Panel del editor`) y pestaña Editor: 1 recarga `$10.00`, 2 lecturas cobradas `$10.00`, 1 relectura gratis, saldo pendiente `$0.00` + Diagnóstico sin secretos. | «En WordPress el editor ve exactamente el ingreso bancario de diez pesos, dos lecturas cobradas, una relectura gratuita y saldo pendiente en cero, sin duplicar cifras ni guardar llaves de pey en WordPress.» |
-| **2:15 – 2:35** | Diagrama breve: Plugin WordPress ZIP → API Gateway + Lambda Python + DynamoDB + KMS (AWS CDK) → pey CoDi + cliente CLI/MCP. | «Todo corre con AWS CDK, Lambda en Python, API Gateway, DynamoDB y un ZIP limpio de WordPress listo para instalar. Lectura gratis para personas, presupuesto controlado en pesos para agentes con CoDi.» |
+| **2:15 – 2:35** | Diagrama breve: Plugin WordPress ZIP → API Gateway + Lambda Python + DynamoDB + KMS (AWS CDK) → pey CoDi + cliente CLI/MCP. | «Yo recibí una comparación y un recibo. El editor pudo cobrar por dos fuentes sin cerrar su periódico. Ese es el futuro que queremos con Peaje 402. Que una respuesta de IA también pueda generar ingresos para quienes la hicieron posible.» |
 
 ---
 

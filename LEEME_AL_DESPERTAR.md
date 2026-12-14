@@ -2,7 +2,8 @@
 
 ## Abre esto primero (entorno ya encendido y comprobado)
 
-- **Demo interactiva (jurado):** http://127.0.0.1:8400/demo
+- **Landing + demo 12 pasos:** http://127.0.0.1:8400/
+- **Demo interactiva (jurado clásica):** http://127.0.0.1:8400/demo
 - **WordPress real (blog *Crónica Regia*):** http://127.0.0.1:8401/
 - **Panel real del editor en WordPress:** http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402  
   *(usuario local: `editor_demo` · contraseña local: `Peaje402DemoLocal!`)*

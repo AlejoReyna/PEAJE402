@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="es-MX" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Peaje 402 — Infraestructura de peaje para el conocimiento en internet</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            display: ['"Plus Jakarta Sans"', 'Inter', 'sans-serif'],
+            sans: ['Inter', 'sans-serif'],
+            mono: ['"Fira Code"', 'monospace'],
+          },
+          colors: {
+            slatebg: '#F8FAFC',
+            ink: '#0F172A',
+            toll: '#EA580C',
+            free: '#16A34A',
+            infra: '#2563EB',
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="/demo/static/landing.css" />
+</head>
+<body class="antialiased bg-white selection:bg-orange-100 selection:text-orange-900">
+
+  <div class="landing-sim-banner" role="status">
+    Simulación bancaria CoDi local · sin movimiento de dinero · agentes compatibles (Python, CLI, MCP)
+  </div>
+
+  <!-- Navbar (matches clean white architectural header) -->
+  <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/70">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
+      <a href="#inicio" class="flex items-center gap-2.5 shrink-0">
+        <!-- Architectural crossed-lanes wireframe mark -->
+        <svg class="w-7 h-7 text-slate-900" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <path d="M5 21L13 13M15 11L23 5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M5 11L11 11L17 17L23 17" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M8 23L22 9" stroke="#0F172A" stroke-width="1.2" stroke-dasharray="2.5 2.5" stroke-linecap="round"/>
+          <circle cx="5" cy="21" r="2" fill="#0F172A"/>
+          <circle cx="23" cy="5" r="2" fill="#16A34A"/>
+          <circle cx="23" cy="17" r="2" fill="#EA580C"/>
+        </svg>
+        <span class="font-display font-extrabold text-[19px] tracking-tight text-slate-900">Peaje 402</span>
+      </a>
+
+      <nav class="hidden md:flex items-center gap-8 text-[13.5px] font-medium text-slate-600">
+        <a href="#problema" class="hover:text-slate-900 transition-colors">El problema</a>
+        <a href="#diferencia" class="hover:text-slate-900 transition-colors">La diferencia</a>
+        <a href="#demo" class="hover:text-slate-900 transition-colors">Demo interactiva</a>
+        <a href="#arquitectura" class="hover:text-slate-900 transition-colors">Hecho en México</a>
+      </nav>
+
+      <div class="flex items-center gap-3">
+        <a href="#demo" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F172A] text-white text-[13px] font-semibold hover:bg-slate-800 transition-colors shadow-sm">
+          <span>Empezar ahora</span>
+          <span aria-hidden="true">→</span>
+        </a>
+        <button id="mobileMenuBtn" type="button" class="md:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50" aria-label="Abrir menú">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <!-- Mobile nav -->
+    <div id="mobileMenu" class="hidden md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-2 text-sm font-medium text-slate-700">
+      <a href="#problema" class="block py-1.5 hover:text-slate-900">El problema</a>
+      <a href="#diferencia" class="block py-1.5 hover:text-slate-900">La diferencia</a>
+      <a href="#demo" class="block py-1.5 hover:text-slate-900">Demo interactiva</a>
+      <a href="#arquitectura" class="block py-1.5 hover:text-slate-900">Hecho en México</a>
+    </div>
+  </header>
+
+  <!-- HERO: Exact airy Stripe-grade split layout matching Design #3 (borderless right-side dynamic isometric art) -->
+  <section id="inicio" class="relative bg-white border-b border-slate-200/80 overflow-hidden">
+    <!-- Subtle vertical dashed architectural divider in the center on desktop -->
+    <div class="hidden lg:block pointer-events-none absolute inset-y-0 left-[46%] border-l border-dashed border-slate-200/90 z-10"></div>
+
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+      <div class="grid grid-cols-1 lg:grid-cols-12 items-center min-h-[560px] lg:min-h-[600px]">
+
+        <!-- LEFT COLUMN: Pure white canvas, crisp headline, side-by-side buttons, compact code card -->
+        <div class="lg:col-span-5 py-12 lg:py-16 lg:pr-10 flex flex-col justify-between gap-10 relative z-20">
+          <div class="space-y-5">
+            <h1 class="font-display font-extrabold text-4xl sm:text-[44px] xl:text-[48px] tracking-[-0.03em] text-[#0F172A] leading-[1.06]">
+              Infraestructura de peaje para el conocimiento en internet
+            </h1>
+            <p class="text-[15.5px] sm:text-base text-slate-500 leading-relaxed max-w-md">
+              Regula el tráfico de agentes de IA, monetiza accesos automatizados y mantén el acceso abierto y gratuito para personas. Integración nativa con CoDi y micropagos en pesos mexicanos.
+            </p>
+
+            <!-- Side-by-side buttons on one row -->
+            <div class="flex flex-wrap sm:flex-nowrap items-center gap-3 pt-2">
+              <a href="#demo" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-[13.5px] font-semibold shadow-sm hover:bg-slate-800 transition-colors whitespace-nowrap">
+                <span>Comenzar ahora</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <a href="#protocolo" class="inline-flex items-center justify-center px-5 py-2.5 rounded-lg bg-white text-slate-700 text-[13.5px] font-semibold border border-slate-200 hover:border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap shadow-2xs">
+                <span>¿Cómo se paga?</span>
+              </a>
+            </div>
+          </div>
+
+          <!-- Compact bottom-left code card matching mockup proportion -->
+          <div class="max-w-md rounded-xl bg-white border border-slate-200/90 shadow-sm shadow-slate-200/40 overflow-hidden">
+            <div class="flex items-center justify-between px-3.5 py-2 bg-slate-50/90 border-b border-slate-200/70">
+              <span class="font-mono text-[11.5px] font-medium text-slate-500">peaje-402.http</span>
+              <span class="font-mono text-[10.5px] text-slate-400">WordPress · CoDi</span>
+            </div>
+            <pre class="px-4 py-3 text-[12px] font-mono leading-relaxed text-slate-700 overflow-x-auto"><span class="text-indigo-600">GET</span> /cronica-regia/articulo-a.md
+<span class="text-orange-600 font-semibold">HTTP/1.1 402</span> <span class="text-slate-500">crawler-price:</span> <span class="text-emerald-700 font-semibold">5.00 MXN</span></pre>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Borderless full-bleed animated isometric highway directly on the white/ice canvas -->
+        <div class="lg:col-span-7 relative py-4 lg:py-0 lg:-mr-10">
+          <div class="relative w-full">
+            <svg id="highwaySvg" viewBox="0 0 820 520" class="w-full h-auto block select-none overflow-visible" role="img" aria-label="Diagrama isométrico dinámico del Distribuidor Vial 402">
+              <defs>
+                <!-- Soft architectural isometric grid fading nicely into white -->
+                <pattern id="isoGridFine" width="52" height="30.02" patternUnits="userSpaceOnUse">
+                  <path d="M 26 0 L 52 15.01 L 26 30.02 L 0 15.01 Z" fill="none" stroke="#CBD5E1" stroke-width="0.6" opacity="0.45"/>
+                </pattern>
+                <radialGradient id="gridFadeMask" cx="56%" cy="50%" r="54%">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+                  <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.7"/>
+                  <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+                </radialGradient>
+                <mask id="isoFade">
+                  <rect width="820" height="520" fill="url(#gridFadeMask)"/>
+                </mask>
+
+                <!-- Translucent road surface gradients -->
+                <linearGradient id="greenDeck" x1="0%" y1="100%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#ECFDF5" stop-opacity="0.92"/>
+                  <stop offset="50%" stop-color="#D1FAE5" stop-opacity="0.95"/>
+                  <stop offset="100%" stop-color="#A7F3D0" stop-opacity="0.95"/>
+                </linearGradient>
+                <linearGradient id="orangeDeck" x1="0%" y1="100%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#FFF7ED" stop-opacity="0.92"/>
+                  <stop offset="50%" stop-color="#FFEDD5" stop-opacity="0.96"/>
+                  <stop offset="100%" stop-color="#FED7AA" stop-opacity="0.95"/>
+                </linearGradient>
+                <linearGradient id="archGlass" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+                  <stop offset="100%" stop-color="#E2E8F0" stop-opacity="0.88"/>
+                </linearGradient>
+                <linearGradient id="scannerBeamGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#EA580C" stop-opacity="0.38"/>
+                  <stop offset="100%" stop-color="#EA580C" stop-opacity="0"/>
+                </linearGradient>
+                <filter id="pillShadow" x="-15%" y="-25%" width="130%" height="160%">
+                  <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.1"/>
+                </filter>
+                <filter id="softNodeShadow" x="-25%" y="-25%" width="150%" height="150%">
+                  <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.08"/>
+                </filter>
+              </defs>
+
+              <!-- Faded isometric background grid -->
+              <rect width="820" height="520" fill="url(#isoGridFine)" mask="url(#isoFade)"/>
+
+              <!-- Subtle architectural background guide arcs & dashed lines (like Stripe/mockup) -->
+              <g stroke="#CBD5E1" stroke-width="1" fill="none" opacity="0.75">
+                <path d="M 185 88 L 360 190" stroke-dasharray="4 5"/>
+                <path d="M 380 205 Q 430 105 565 72" stroke-width="1.1"/>
+                <path d="M 412 218 Q 455 135 565 100" stroke-width="0.9" stroke-dasharray="3 4"/>
+                <path d="M 595 270 Q 675 305 745 348" stroke-width="1"/>
+                <path d="M 615 256 Q 690 290 760 330" stroke-width="0.9" stroke-dasharray="4 4"/>
+                <path d="M 650 225 Q 720 245 712 285 Q 704 315 655 322" stroke-width="0.9"/>
+              </g>
+
+              <!-- Subtle Monterrey Coordinates near center divider -->
+              <g transform="translate(36, 118)" font-family="Fira Code, monospace" font-size="9.5" fill="#94A3B8">
+                <text x="0" y="0">[Z: 402]</text>
+                <text x="0" y="13">LAT: 25.6866</text>
+              </g>
+
+              <!-- Architectural support pillars under Human Lane -->
+              <g stroke="#94A3B8" stroke-width="1" fill="#F1F5F9">
+                <polygon points="108,325 117,330 117,366 108,361"/>
+                <polygon points="117,330 125,325 125,361 117,366" fill="#CBD5E1"/>
+                <polygon points="264,234 273,239 273,276 264,271"/>
+                <polygon points="273,239 281,234 281,271 273,276" fill="#CBD5E1"/>
+                <polygon points="410,185 419,190 419,224 410,219"/>
+                <polygon points="419,190 427,185 427,219 419,224" fill="#CBD5E1"/>
+              </g>
+
+              <!-- Architectural support pillars under Agent Lane -->
+              <g stroke="#94A3B8" stroke-width="1" fill="#F1F5F9">
+                <polygon points="188,396 197,401 197,438 188,433"/>
+                <polygon points="197,401 205,396 205,433 197,438" fill="#CBD5E1"/>
+                <polygon points="524,254 533,259 533,298 524,293"/>
+                <polygon points="533,259 541,254 541,293 533,298" fill="#CBD5E1"/>
+              </g>
+
+              <!-- Subtle off-ramp branch for rejected $8 packets (only lights up on rejection) -->
+              <path id="rejectPath" d="M 412 292 Q 465 328 532 365" fill="none" stroke="#FCA5A5" stroke-width="1.5" stroke-dasharray="4 5" opacity="0.45"/>
+
+              <!-- ======================================================= -->
+              <!-- HUMAN LANE (Elevated Sleek S-Curve Green Viaduct)       -->
+              <!-- ======================================================= -->
+              <!-- Outer structural border / slab -->
+              <path d="M 10 382 L 265 234 C 335 194, 415 202, 488 182 L 598 122" fill="none" stroke="#94A3B8" stroke-width="46" stroke-linecap="round"/>
+              <!-- Crisp white curb rail -->
+              <path d="M 10 377 L 265 229 C 335 189, 415 197, 488 177 L 598 117" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round"/>
+              <!-- Translucent green deck -->
+              <path d="M 10 377 L 265 229 C 335 189, 415 197, 488 177 L 598 117" fill="none" stroke="url(#greenDeck)" stroke-width="35" stroke-linecap="round"/>
+              <!-- Animated center flow guide -->
+              <path id="humanPath" d="M 10 377 L 265 229 C 335 189, 415 197, 488 177 L 598 117" fill="none" stroke="#16A34A" stroke-width="1.8" class="lane-flow-green" opacity="0.72"/>
+
+              <!-- ======================================================= -->
+              <!-- AGENT LANE (Lower Parallel Sweeping S-Curve Orange)     -->
+              <!-- ======================================================= -->
+              <!-- Outer structural slab -->
+              <path d="M 92 448 L 368 288 C 448 242, 494 236, 536 184 L 622 138" fill="none" stroke="#94A3B8" stroke-width="48" stroke-linecap="round"/>
+              <!-- Crisp white curb rail -->
+              <path d="M 92 443 L 368 283 C 448 237, 494 231, 536 179 L 622 133" fill="none" stroke="#FFFFFF" stroke-width="44" stroke-linecap="round"/>
+              <!-- Translucent orange deck -->
+              <path d="M 92 443 L 368 283 C 448 237, 494 231, 536 179 L 622 133" fill="none" stroke="url(#orangeDeck)" stroke-width="36" stroke-linecap="round"/>
+              <!-- Animated center flow guide -->
+              <path id="agentPath" d="M 92 443 L 368 283 C 448 237, 494 231, 536 179 L 622 133" fill="none" stroke="#EA580C" stroke-width="1.8" class="lane-flow-orange" opacity="0.72"/>
+
+              <!-- Diagonal "5.00 MXN →" indicator alongside agent lane -->
+              <g transform="translate(216, 355) rotate(-30)" fill="#EA580C" font-family="Inter, sans-serif" font-size="11" font-weight="600">
+                <text x="0" y="0">5.00 MXN</text>
+                <line x1="60" y1="-4" x2="105" y2="-4" stroke="#EA580C" stroke-width="1.2"/>
+                <polyline points="100,-7.5 105,-4 100,-0.5" fill="none" stroke="#EA580C" stroke-width="1.2"/>
+              </g>
+
+              <!-- ======================================================= -->
+              <!-- CRÓNICA REGIA — Multi-Level Isometric Complex (Top Right)-->
+              <!-- ======================================================= -->
+              <g transform="translate(548, 22)" filter="url(#softNodeShadow)">
+                <!-- Lower wide base platform -->
+                <polygon points="104,142 208,82 104,22 0,82" fill="#F8FAFC" stroke="#64748B" stroke-width="1.15"/>
+                <polygon points="0,82 104,142 104,158 0,98" fill="#E2E8F0" stroke="#64748B" stroke-width="1.1"/>
+                <polygon points="104,142 208,82 208,98 104,158" fill="#F1F5F9" stroke="#64748B" stroke-width="1.1"/>
+
+                <!-- Left wing architectural block -->
+                <polygon points="44,82 88,57 44,32 0,57" fill="#FFFFFF" stroke="#64748B" stroke-width="1.1"/>
+                <polygon points="0,57 44,82 44,104 0,79" fill="#CBD5E1" stroke="#64748B" stroke-width="1.1"/>
+                <polygon points="44,82 88,57 88,79 44,104" fill="#E2E8F0" stroke="#64748B" stroke-width="1.1"/>
+
+                <!-- Main central glass-and-white tower -->
+                <polygon points="104,104 176,62 104,20 32,62" fill="#FFFFFF" stroke="#475569" stroke-width="1.2"/>
+                <polygon points="32,62 104,104 104,136 32,94" fill="#E2E8F0" stroke="#475569" stroke-width="1.15"/>
+                <polygon points="104,104 176,62 176,94 104,136" fill="#F8FAFC" stroke="#475569" stroke-width="1.15"/>
+
+                <!-- Architectural window bands on right wall -->
+                <line x1="112" y1="110" x2="168" y2="78" stroke="#94A3B8" stroke-width="1.5"/>
+                <line x1="112" y1="119" x2="168" y2="87" stroke="#94A3B8" stroke-width="1.5"/>
+                <line x1="112" y1="128" x2="168" y2="96" stroke="#CBD5E1" stroke-width="1.2"/>
+
+                <!-- Upper crown slab -->
+                <polygon points="104,76 158,45 104,14 50,45" fill="#FFFFFF" stroke="#334155" stroke-width="1.2"/>
+                <polygon points="50,45 104,76 104,90 50,59" fill="#CBD5E1" stroke="#334155" stroke-width="1.1"/>
+                <polygon points="104,76 158,45 158,59 104,90" fill="#F1F5F9" stroke="#334155" stroke-width="1.1"/>
+
+                <!-- Server status dots -->
+                <circle cx="14" cy="70" r="2.2" fill="#94A3B8"/>
+                <circle cx="22" cy="74.5" r="2.2" fill="#94A3B8"/>
+                <circle cx="30" cy="79" r="2.2" fill="#16A34A"/>
+
+                <!-- Right annex block -->
+                <polygon points="164,124 202,102 164,80 126,102" fill="#FFFFFF" stroke="#64748B" stroke-width="1.1"/>
+                <polygon points="126,102 164,124 164,144 126,122" fill="#CBD5E1" stroke="#64748B" stroke-width="1.1"/>
+                <polygon points="164,124 202,102 202,122 164,144" fill="#E2E8F0" stroke="#64748B" stroke-width="1.1"/>
+
+                <!-- Crónica Regia angled rooftop title -->
+                <text x="104" y="47" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="14" font-weight="800" fill="#0F172A" transform="rotate(29, 104, 47)">Crónica Regia</text>
+              </g>
+
+              <!-- ======================================================= -->
+              <!-- DYNAMIC ANIMATED CUBES LAYER                            -->
+              <!-- ======================================================= -->
+              <g id="packetsLayer"></g>
+
+              <!-- ======================================================= -->
+              <!-- 3-RIBBED ARCHITECTURAL SCANNER ARCH (Filtro 402)        -->
+              <!-- ======================================================= -->
+              <g id="scannerArch" transform="translate(324, 214)" filter="url(#softNodeShadow)">
+                <!-- Base architectural plate -->
+                <polygon points="48,118 118,78 72,52 2,92" fill="#F1F5F9" stroke="#64748B" stroke-width="1.1" opacity="0.65"/>
+
+                <!-- Dynamic laser scan curtain (lights up when agent cube passes) -->
+                <polygon id="scannerBeam" points="28,44 76,17 76,72 28,99" fill="url(#scannerBeamGrad)" opacity="0" style="transition: opacity 180ms ease;"/>
+
+                <!-- Back Rib 3 -->
+                <path d="M 38 64 L 38 22 Q 38 14 45 10 L 82 -11 Q 89 -15 89 -7 L 89 35" fill="none" stroke="#94A3B8" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M 38 64 L 38 22 Q 38 14 45 10 L 82 -11 Q 89 -15 89 -7 L 89 35" fill="none" stroke="#F8FAFC" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Middle Rib 2 -->
+                <path d="M 24 72 L 24 30 Q 24 22 31 18 L 68 -3 Q 75 -7 75 1 L 75 43" fill="none" stroke="#64748B" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M 24 72 L 24 30 Q 24 22 31 18 L 68 -3 Q 75 -7 75 1 L 75 43" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Front Rib 1 -->
+                <path d="M 10 80 L 10 38 Q 10 30 17 26 L 54 5 Q 61 1 61 9 L 61 51" fill="none" stroke="#475569" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M 10 80 L 10 38 Q 10 30 17 26 L 54 5 Q 61 1 61 9 L 61 51" fill="none" stroke="url(#archGlass)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Dark architectural header display bar on front rib -->
+                <polygon points="20,25 50,8 50,17 20,34" fill="#1E293B"/>
+                <line x1="25" y1="27" x2="45" y2="15.5" stroke="#38BDF8" stroke-width="1.5" stroke-dasharray="3 2" opacity="0.85"/>
+
+                <!-- Glowing validation node on right side pillar -->
+                <circle id="scannerPulseRing" cx="76" cy="54" r="7" fill="#EA580C" opacity="0"/>
+                <circle id="scannerLed" cx="76" cy="54" r="5" fill="#F97316" stroke="#FFFFFF" stroke-width="1.8"/>
+              </g>
+
+              <!-- Floating Translucent Glass "CoDi Validated" Card past the Arch -->
+              <g id="codiGlassCard" transform="translate(454, 186)">
+                <g class="float-slow">
+                  <polygon points="0,10 38,32 38,62 0,40" fill="#FFF7ED" fill-opacity="0.9" stroke="#EA580C" stroke-width="1.2"/>
+                  <text x="19" y="34" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" font-weight="800" fill="#C2410C" transform="rotate(30, 19, 34)">CoDi</text>
+                  <text x="19" y="45" text-anchor="middle" font-family="Inter, sans-serif" font-size="6.5" font-weight="600" fill="#EA580C" transform="rotate(30, 19, 45)">Validated</text>
+                </g>
+              </g>
+
+              <!-- ======================================================= -->
+              <!-- ARCHITECTURAL CALLOUTS & PILLS (Exact Mockup Placement) -->
+              <!-- ======================================================= -->
+
+              <!-- Top-center: Acceso Humano Directo — $0 MXN + subtle icon -->
+              <g transform="translate(152, 162)">
+                <!-- Subtle fingerprint/human frame icon -->
+                <g stroke="#64748B" stroke-width="1.2" fill="none">
+                  <path d="M 0 6 L 0 0 L 6 0 M 14 0 L 20 0 L 20 6 M 20 14 L 20 20 L 14 20 M 6 20 L 0 20 L 0 14"/>
+                  <path d="M 6 12 A 4 4 0 0 1 14 12 M 8 15 A 2 2 0 0 1 12 15 M 10 6.5 A 3.5 3.5 0 0 1 13.5 10" stroke="#16A34A"/>
+                </g>
+                <text x="28" y="8" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0F172A">Acceso Humano</text>
+                <text x="28" y="23" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0F172A">Directo — <tspan fill="#16A34A">$0 MXN</tspan></text>
+                <!-- Thin leader line down to human lane -->
+                <path d="M 10 24 L 10 46 L 44 65" fill="none" stroke="#16A34A" stroke-width="1.1" opacity="0.85"/>
+                <circle cx="44" cy="65" r="2.8" fill="#16A34A"/>
+              </g>
+
+              <!-- Green Pill: Carril Humano — Gratis -->
+              <g transform="translate(46, 236)" filter="url(#pillShadow)">
+                <rect x="0" y="0" width="144" height="28" rx="14" fill="#16A34A"/>
+                <text x="72" y="18" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">Carril Humano — Gratis</text>
+                <line x1="144" y1="14" x2="178" y2="34" stroke="#16A34A" stroke-width="1.2"/>
+                <circle cx="178" cy="34" r="3" fill="#16A34A"/>
+              </g>
+
+              <!-- Right Floating Pill: CoDi Validated: $5.00 MXN -->
+              <g id="codiPillGroup" transform="translate(508, 304)" filter="url(#pillShadow)">
+                <path d="M 0 13 L -42 13 L -102 -36" fill="none" stroke="#EA580C" stroke-width="1.2"/>
+                <rect id="codiPillBg" x="0" y="0" width="154" height="26" rx="13" fill="#FFF7ED" stroke="#F97316" stroke-width="1.2"/>
+                <text id="codiPillText" x="77" y="16.5" text-anchor="middle" font-family="Inter, sans-serif" font-size="10.5" font-weight="600" fill="#C2410C">CoDi Validated: $5.00 MXN</text>
+              </g>
+
+              <!-- Technical Label: Verificación de Agente IA • Filtro 402 -->
+              <g transform="translate(454, 366)">
+                <path d="M 0 -4 L -12 -4 L -50 -52" fill="none" stroke="#334155" stroke-width="1.1"/>
+                <circle cx="-50" cy="-52" r="2.8" fill="#334155"/>
+                <text x="6" y="0" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0F172A">Verificación de Agente IA • Filtro 402</text>
+              </g>
+
+              <!-- Orange Pill: Carril Agente — Peaje 402 — CoDi $5 MXN -->
+              <g transform="translate(324, 418)" filter="url(#pillShadow)">
+                <path d="M 10 14 L -8 14 L -40 -26" fill="none" stroke="#EA580C" stroke-width="1.2"/>
+                <circle cx="-40" cy="-26" r="3" fill="#EA580C"/>
+                <rect x="0" y="0" width="234" height="28" rx="14" fill="#EA580C"/>
+                <text x="117" y="18" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">Carril Agente — Peaje 402 — CoDi $5 MXN</text>
+              </g>
+
+              <!-- Subtle 0.00 MXN note on right edge of human lane arrival -->
+              <g transform="translate(612, 200)">
+                <path d="M -2 -3 L -14 -3 L -22 -42" fill="none" stroke="#16A34A" stroke-width="1" opacity="0.75"/>
+                <circle cx="-22" cy="-42" r="2.2" fill="#16A34A"/>
+                <text x="2" y="1" font-family="Fira Code, monospace" font-size="10.5" font-weight="500" fill="#15803D">0.00 MXN</text>
+              </g>
+            </svg>
+
+            <!-- Discreet, borderless interactive micro-controls tucked cleanly at bottom-right -->
+            <div class="flex flex-wrap items-center justify-end gap-1.5 px-2 pb-4 lg:pr-10 -mt-2">
+              <button id="spawnHumanBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium text-emerald-700 bg-emerald-50/80 hover:bg-emerald-100 border border-emerald-200/70 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span>+ Humano</span>
+              </button>
+              <button id="spawnAgentOkBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium text-orange-700 bg-orange-50/80 hover:bg-orange-100 border border-orange-200/70 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
+                <span>+ Agente $5</span>
+              </button>
+              <button id="spawnAgentBlockBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium text-red-700 bg-red-50/80 hover:bg-red-100 border border-red-200/70 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+                <span>Tope $8</span>
+              </button>
+              <button id="toggleFlowBtn" type="button" class="px-2.5 py-1 rounded-full text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors">
+                <span id="toggleFlowLabel">Pausar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- SECCIÓN 2: LA PROBLEMÁTICA Y CÓMO CLOUDFLARE LA DETECTÓ -->
+  <section id="problema" class="py-16 lg:py-20 bg-slatebg border-b border-slate-200/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+      <div class="max-w-3xl">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-orange-600">El problema</p>
+        <h2 class="mt-2 font-display font-extrabold text-3xl sm:text-4xl text-slate-900 tracking-tight">
+          El rastreo se queda con la respuesta. El creador pierde la visita.
+        </h2>
+        <p class="mt-4 text-base text-slate-600 leading-relaxed">
+          Durante décadas, internet funcionó con un intercambio sencillo. Los buscadores indexan el contenido, envían visitantes y los creadores monetizan esas visitas.
+        </p>
+        <p class="mt-3 text-base text-slate-600 leading-relaxed">
+          El <strong class="font-semibold text-slate-800">crawling</strong> de inteligencia artificial rompe ese intercambio. Un rastreador recorre el sitio a escala para entrenar modelos o alimentar asistentes. Un agente puede consultar veinte artículos, construir una respuesta y entregarla en el chat sin que la persona abra una sola página. El conocimiento sigue siendo valioso. Lo que desaparece es la visita que lo financiaba.
+        </p>
+      </div>
+
+      <div class="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="p-6 rounded-2xl bg-white border border-slate-200/80">
+          <div class="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center font-mono text-sm font-bold">01</div>
+          <h3 class="mt-4 font-display font-bold text-lg text-slate-900">Crawling a escala, sin visita</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+            El rastreador pide las páginas, extrae el texto y se va. El lector ya no necesita llegar al artículo para obtener la respuesta. <code class="font-mono text-xs bg-slate-50 px-1 py-0.5 rounded border border-slate-200">robots.txt</code> solo ofrece dos salidas: abrir todo el sitio o cerrarlo. Un muro de pago también cierra el artículo a las personas.
+          </p>
+        </div>
+        <div class="p-6 rounded-2xl bg-white border border-slate-200/80">
+          <div class="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center font-mono text-sm font-bold">02</div>
+          <h3 class="mt-4 font-display font-bold text-lg text-slate-900">Cloudflare lo detectó</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+            En julio de 2025, Cloudflare presentó
+            <a href="https://blog.cloudflare.com/introducing-pay-per-crawl/" class="font-semibold text-slate-900 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-900" target="_blank" rel="noopener noreferrer">Pay Per Crawl</a>.
+            Identificó que bloquear rastreadores ya no alcanza: los dueños de sitios pueden cobrar el acceso automatizado con <code class="font-mono text-xs bg-slate-50 px-1 py-0.5 rounded border border-slate-200">HTTP 402 Payment Required</code>, en lugar de regalar el contenido o cerrarlo por completo.
+          </p>
+          <p class="mt-3 text-xs text-slate-500 leading-relaxed">
+            Es un precedente industrial independiente. Peaje 402 no tiene relación comercial con Cloudflare.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECCIÓN 3: CÓMO NOS DIFERENCIAMOS DE CLOUDFLARE -->
+  <section id="diferencia" class="py-16 lg:py-20 bg-white border-b border-slate-200/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+      <div class="max-w-3xl">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-orange-600">La diferencia</p>
+        <h2 class="mt-2 font-display font-extrabold text-3xl sm:text-4xl text-slate-900 tracking-tight">
+          Cloudflare puso precio al rastreo. Peaje 402 pone presupuesto a la investigación.
+        </h2>
+        <p class="mt-4 text-base text-slate-600 leading-relaxed">
+          Pay Per Crawl monetiza a operadores de rastreadores dentro de la infraestructura de Cloudflare. Peaje 402 toma la misma señal de <code class="font-mono text-xs bg-slate-50 px-1 py-0.5 rounded border border-slate-200">HTTP 402</code> y la lleva a cualquier WordPress en México: un agente compatible investiga por encargo, respeta un presupuesto en pesos y el dinero llega al editor por CoDi.
+        </p>
+      </div>
+
+      <div class="mt-10 overflow-hidden rounded-2xl border border-slate-200">
+        <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)] bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+          <div class="hidden md:block px-5 py-3"></div>
+          <div class="px-5 py-3 border-b md:border-b-0 md:border-l border-slate-200">Cloudflare Pay Per Crawl</div>
+          <div class="px-5 py-3 border-b md:border-b-0 md:border-l border-orange-200 bg-orange-50/80 text-orange-800">Peaje 402</div>
+        </div>
+        <div class="divide-y divide-slate-200 text-sm">
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Enfoque</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">Monetizar el rastreo automatizado</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">Investigación autónoma con presupuesto</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Quién paga</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">Operadores de rastreadores</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">Dueños de agentes personales y empresariales</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Dónde vive</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">Infraestructura de Cloudflare</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">Cualquier WordPress, con un plugin</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Cómo llega el dinero</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">El sistema de cobro de Cloudflare</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">CoDi mediante pey, directo a la cuenta del editor</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Qué decide la persona</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">El operador del rastreador negocia el acceso</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">Cuánto puede gastar su agente, con tope por artículo</div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
+            <div class="px-5 py-4 font-semibold text-slate-900 bg-slate-50/60">Lectura humana</div>
+            <div class="px-5 py-4 text-slate-600 md:border-l border-slate-200">El foco está en el rastreador</div>
+            <div class="px-5 py-4 text-slate-800 md:border-l border-orange-100 bg-orange-50/40">Siempre gratuita: la persona recibe el HTML completo</div>
+          </div>
+        </div>
+      </div>
+
+      <p class="mt-6 max-w-3xl text-sm text-slate-600 leading-relaxed">
+        El editor fija el precio en WordPress. La persona autoriza una recarga en pesos. El agente compatible decide qué fuentes caben en ese presupuesto y entrega la investigación con su recibo. El artículo sigue abierto para quien lo lee en el navegador. Peaje 402 trabaja con agentes cooperativos (Python, CLI y MCP): no cobra solo a cualquier bot desconocido.
+      </p>
+    </div>
+  </section>
+
+  <!-- SECCIÓN 4: CÓMO SE PAGA -->
+  <section id="protocolo" class="scroll-mt-28 py-16 lg:py-20 bg-slatebg border-b border-slate-200/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+      <div class="max-w-3xl">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-orange-600">El cobro</p>
+        <h2 class="mt-2 font-display font-extrabold text-3xl sm:text-4xl text-slate-900 tracking-tight">
+          Pero... ¿cómo se paga?
+        </h2>
+        <p class="mt-4 text-base text-slate-600 leading-relaxed">
+          Una persona que abre el artículo en el navegador sigue leyendo gratis. Quien paga es el dueño de un agente compatible, con un presupuesto en pesos que él mismo autoriza. El dinero llega directo a la cuenta del editor, por CoDi.
+        </p>
+      </div>
+
+      <ol class="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 list-none">
+        <li class="p-5 rounded-2xl bg-white border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-slate-500">01</span>
+          <h3 class="mt-3 font-display font-bold text-base text-slate-900">El editor fija el precio</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">En WordPress, artículo por artículo, en pesos mexicanos. En la demo, el Artículo A cuesta $5.00 MXN.</p>
+        </li>
+        <li class="p-5 rounded-2xl bg-white border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-orange-600">02</span>
+          <h3 class="mt-3 font-display font-bold text-base text-slate-900">El agente ve el precio</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">Si pide Markdown o JSON, WordPress responde <code class="font-mono text-[11px] bg-slate-50 px-1 py-0.5 rounded border border-slate-200">HTTP 402</code> con <code class="font-mono text-[11px] bg-slate-50 px-1 py-0.5 rounded border border-slate-200">crawler-price</code>. La misma URL en el navegador responde HTTP 200 y $0.</p>
+        </li>
+        <li class="p-5 rounded-2xl bg-white border border-orange-200/90">
+          <span class="font-mono text-xs font-semibold text-orange-600">03</span>
+          <h3 class="mt-3 font-display font-bold text-base text-slate-900">La persona autoriza CoDi</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">El dueño del agente aprueba una recarga vía pey. Ese abono entra directo a la cuenta del editor. Cada sitio tiene su propio bolsillo: el saldo de un medio no se usa en otro.</p>
+        </li>
+        <li class="p-5 rounded-2xl bg-white border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-emerald-700">04</span>
+          <h3 class="mt-3 font-display font-bold text-base text-slate-900">El agente gasta el tope</h3>
+          <p class="mt-2 text-sm text-slate-600 leading-relaxed">Compra solo las fuentes que caben en el presupuesto y en el tope por artículo. Releer lo ya pagado cuesta $0. Al final entrega la investigación y el comprobante.</p>
+        </li>
+      </ol>
+
+      <div class="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="rounded-xl bg-white border border-emerald-200/90 px-4 py-3 font-mono text-xs text-slate-700">
+          <div class="mb-1 text-[11px] font-sans font-semibold uppercase tracking-wider text-emerald-700">Persona · navegador</div>
+          <div><span class="text-emerald-700 font-semibold">GET</span> /articulo <span class="text-slate-400">Accept: text/html</span></div>
+          <div class="text-emerald-700">← HTTP/1.1 200 OK · $0.00 MXN</div>
+        </div>
+        <div class="rounded-xl bg-white border border-orange-200/90 px-4 py-3 font-mono text-xs text-slate-700">
+          <div class="mb-1 text-[11px] font-sans font-semibold uppercase tracking-wider text-orange-700">Agente compatible · Markdown</div>
+          <div><span class="text-blue-600 font-semibold">GET</span> /articulo.md <span class="text-slate-400">Accept: text/markdown</span></div>
+          <div class="text-orange-600">← HTTP/1.1 402 · crawler-price: 5.00 MXN</div>
+          <div class="text-emerald-700">← Recarga CoDi autorizada → 200 OK + comprobante</div>
+        </div>
+      </div>
+      <p class="mt-4 text-xs text-slate-500 max-w-3xl">
+        El flujo bancario de esta página es una simulación CoDi local. En operación, el abono usa pey y queda en la cuenta del editor. Peaje 402 funciona con agentes cooperativos (Python, CLI y MCP).
+      </p>
+    </div>
+  </section>
+
+  <!-- ACTO 4: DEMO INTERACTIVA DE CRÓNICA REGIA (12 PASOS SINCRONIZADOS) -->
+  <section id="demo" class="py-16 lg:py-20 bg-white border-b border-slate-200/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+
+      <!-- Demo Header -->
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono text-xs font-semibold uppercase tracking-wider text-orange-600">Experiencia interactiva · 60 segundos</span>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
+              Simulación bancaria CoDi local
+            </span>
+          </div>
+          <h2 class="mt-2 font-display font-extrabold text-3xl sm:text-4xl text-slate-900 tracking-tight">
+            Escenario en vivo: Crónica Regia (Monterrey)
+          </h2>
+          <p class="mt-2 text-sm sm:text-base text-slate-600 max-w-2xl">
+            Presupuesto del agente: <strong class="text-slate-900">$10.00 MXN</strong> · Límite máximo por artículo: <strong class="text-slate-900">$5.00 MXN</strong>. Observa cómo se sincronizan el lector humano, el agente y el editor en los 12 pasos.
+          </p>
+        </div>
+
+        <!-- Playback Controls -->
+        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button id="demoAutoBtn" type="button" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700 transition-colors shadow-sm">
+            <span id="demoAutoIcon">▶</span>
+            <span id="demoAutoLabel">Ejecutar secuencia automática</span>
+          </button>
+          <button id="demoNextBtn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors">
+            <span>Siguiente paso →</span>
+          </button>
+          <button id="demoResetBtn" type="button" class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-100 transition-colors">
+            Reiniciar
+          </button>
+        </div>
+      </div>
+
+      <!-- 12-Step Progress Rail -->
+      <div class="mt-5">
+        <div class="flex items-center justify-between text-xs mb-2">
+          <span id="stepTitle" class="font-semibold text-slate-900">Paso 0 / 12 — Listo para iniciar la demostración</span>
+          <span id="stepCounter" class="font-mono text-slate-500 tabular-nums">0 / 12</span>
+        </div>
+        <div id="stepRail" class="grid grid-cols-6 sm:grid-cols-12 gap-1.5"></div>
+        <p id="stepNarration" class="mt-3 text-sm text-slate-600 bg-white border border-slate-200/80 rounded-xl px-4 py-3">
+          Haz clic en <strong>Ejecutar secuencia automática</strong> o en <strong>Siguiente paso →</strong> para ver cómo un humano lee gratis mientras el agente negocia pagos HTTP 402 vía CoDi.
+        </p>
+      </div>
+
+      <!-- Mobile Perspective Tabs -->
+      <div class="mt-5 flex lg:hidden rounded-xl bg-slate-200/70 p-1 gap-1">
+        <button data-tab="human" type="button" class="demo-tab flex-1 py-2 text-xs font-semibold rounded-lg bg-white text-slate-900 shadow-sm">1. Humano</button>
+        <button data-tab="agent" type="button" class="demo-tab flex-1 py-2 text-xs font-semibold rounded-lg text-slate-600">2. Agente IA</button>
+        <button data-tab="creator" type="button" class="demo-tab flex-1 py-2 text-xs font-semibold rounded-lg text-slate-600">3. Creador</button>
+      </div>
+
+      <!-- 3 Synchronized Columns -->
+      <div class="mt-5 grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
+
+        <!-- PERSPECTIVE 1: LECTOR HUMANO -->
+        <div id="panel-human" class="demo-panel rounded-2xl border border-slate-200 bg-white flex flex-col overflow-hidden">
+          <div class="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <span class="text-xs font-mono uppercase tracking-wider text-emerald-700 font-semibold">Perspectiva 1</span>
+              <h3 class="font-display font-bold text-base text-slate-900">Lector Humano</h3>
+            </div>
+            <span id="humanStatusBadge" class="font-mono text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              HTTP 200 · Gratis
+            </span>
+          </div>
+
+          <div class="p-4 flex-1 flex flex-col gap-3">
+            <div class="rounded-xl bg-slate-50/60 border border-slate-200 p-4">
+              <div class="flex items-center justify-between border-b border-slate-200/70 pb-2 mb-2.5">
+                <span class="font-display font-extrabold text-sm tracking-tight text-slate-900">CRÓNICA REGIA</span>
+                <span class="text-[11px] text-slate-400">Monterrey, N.L.</span>
+              </div>
+              <h4 id="humanArticleTitle" class="font-display font-bold text-sm text-slate-900 leading-snug">
+                Artículo A: Renta y movilidad en Zona Tec y Contry (2026)
+              </h4>
+              <p id="humanArticleBody" class="mt-2 text-xs text-slate-600 leading-relaxed">
+                El corredor Zona Tec–Contry registra rentas promedio de $14,800 MXN para departamentos de 2 recámaras, con acceso rápido a Garza Sada y transporte hacia el centro.
+              </p>
+              <div class="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between text-[11px]">
+                <span class="text-emerald-700 font-semibold">✓ Acceso libre sin muros de pago</span>
+                <span class="font-mono text-slate-500">$0.00 MXN</span>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Artículos publicados (gratis para ti)</p>
+              <button data-human-art="A" type="button" class="human-art-btn w-full text-left px-3 py-2 rounded-lg bg-emerald-50/40 border border-emerald-300 text-xs flex items-center justify-between hover:bg-emerald-50 transition-colors">
+                <span class="font-medium text-slate-800">Artículo A · Zona Tec y Contry</span>
+                <span class="font-mono text-[11px] text-emerald-700">Gratis</span>
+              </button>
+              <button data-human-art="B" type="button" class="human-art-btn w-full text-left px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs flex items-center justify-between hover:bg-emerald-50/40 transition-colors">
+                <span class="font-medium text-slate-800">Artículo B · San Jerónimo y Obispado</span>
+                <span class="font-mono text-[11px] text-emerald-700">Gratis</span>
+              </button>
+              <button data-human-art="C" type="button" class="human-art-btn w-full text-left px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs flex items-center justify-between hover:bg-emerald-50/40 transition-colors">
+                <span class="font-medium text-slate-800">Artículo C · Reporte Premium San Pedro</span>
+                <span class="font-mono text-[11px] text-emerald-700">Gratis</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- PERSPECTIVE 2: AGENTE DE IA -->
+        <div id="panel-agent" class="demo-panel hidden lg:flex rounded-2xl border border-slate-200 bg-slate-900 text-slate-100 flex-col overflow-hidden">
+          <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+            <div>
+              <span class="text-xs font-mono uppercase tracking-wider text-orange-400 font-semibold">Perspectiva 2</span>
+              <h3 class="font-display font-bold text-base text-white">Agente de IA (MCP / CLI)</h3>
+            </div>
+            <span id="agentBudgetBadge" class="font-mono text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 tabular-nums">
+              Saldo: $0.00 MXN
+            </span>
+          </div>
+
+          <div class="p-4 flex-1 flex flex-col gap-3">
+            <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-3">
+              <div class="flex items-center justify-between text-[11px] font-mono">
+                <span class="text-slate-400">Presupuesto autorizado: <strong class="text-white">$10.00 MXN</strong></span>
+                <span class="text-orange-400">Tope: $5.00/art.</span>
+              </div>
+              <div class="mt-2 h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div id="agentBudgetBar" class="h-full bg-emerald-500 transition-all duration-500" style="width: 0%;"></div>
+              </div>
+            </div>
+
+            <div id="codiApprovalCard" class="hidden rounded-xl bg-amber-950/60 border border-amber-500/60 p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-xs font-semibold text-amber-300">Solicitud CoDi (Simulación bancaria)</span>
+                <span class="font-mono text-xs font-bold text-white">$10.00 MXN</span>
+              </div>
+              <p class="text-xs text-amber-100/90">
+                El servidor respondió <code class="font-mono text-amber-300">HTTP 402</code>. Autoriza la recarga simulada CoDi para que el agente opere dentro de su presupuesto.
+              </p>
+              <button id="approveCodiBtn" type="button" class="w-full py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors">
+                ✓ Aprobar recarga CoDi simulada ($10.00 MXN)
+              </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]">
+              <div id="cardArtA" class="p-2 rounded-lg bg-slate-800/80 border border-slate-700">
+                <div class="text-slate-300 font-semibold">Art. A</div>
+                <div class="text-slate-400">$5 MXN</div>
+                <div id="statusArtA" class="mt-1 text-[10px] text-slate-400">Pendiente</div>
+              </div>
+              <div id="cardArtB" class="p-2 rounded-lg bg-slate-800/80 border border-slate-700">
+                <div class="text-slate-300 font-semibold">Art. B</div>
+                <div class="text-slate-400">$5 MXN</div>
+                <div id="statusArtB" class="mt-1 text-[10px] text-slate-400">Pendiente</div>
+              </div>
+              <div id="cardArtC" class="p-2 rounded-lg bg-slate-800/80 border border-slate-700">
+                <div class="text-slate-300 font-semibold">Art. C</div>
+                <div class="text-slate-400">$8 MXN</div>
+                <div id="statusArtC" class="mt-1 text-[10px] text-slate-400">Pendiente</div>
+              </div>
+            </div>
+
+            <div id="agentTerminal" class="flex-1 min-h-[160px] max-h-[220px] overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-[11px] leading-relaxed space-y-1.5 text-slate-300">
+              <div class="text-slate-500">&gt; Esperando inicio de misión...</div>
+            </div>
+
+            <div id="agentSynthesisBox" class="hidden rounded-xl bg-emerald-950/50 border border-emerald-500/40 p-3 text-xs space-y-1.5">
+              <div class="font-semibold text-emerald-300">Comparativa generada (2 fuentes pagadas)</div>
+              <p class="text-slate-200 leading-relaxed">
+                <strong>Zona Tec/Contry</strong> ($14,800 MXN prom.) ofrece mejor costo-beneficio y cercanía al centro; <strong>San Jerónimo/Obispado</strong> ($18,200 MXN prom.) destaca en tranquilidad residencial. Artículo C ($8 MXN) se omitió por exceder el tope de $5 MXN.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- PERSPECTIVE 3: CREADOR DE CONTENIDO -->
+        <div id="panel-creator" class="demo-panel hidden lg:flex rounded-2xl border border-slate-200 bg-white flex-col overflow-hidden">
+          <div class="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <span class="text-xs font-mono uppercase tracking-wider text-blue-600 font-semibold">Perspectiva 3</span>
+              <h3 class="font-display font-bold text-base text-slate-900">Creador (WordPress)</h3>
+            </div>
+            <span class="font-mono text-[11px] font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+              Plugin Peaje 402
+            </span>
+          </div>
+
+          <div class="p-4 flex-1 flex flex-col gap-3">
+            <div class="rounded-xl bg-slate-50/70 border border-slate-200 p-4">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-medium text-slate-500">Ingresos vía CoDi (sesión)</span>
+                <span class="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">pey · Simulado</span>
+              </div>
+              <div id="creatorEarnings" class="mt-1 font-display font-extrabold text-3xl text-slate-900 tabular-nums">$0.00 MXN</div>
+              <div class="mt-3 grid grid-cols-2 gap-2 pt-3 border-t border-slate-200/70 text-xs">
+                <div>
+                  <span class="text-slate-500 block text-[11px]">Lecturas humanas</span>
+                  <strong id="creatorHumanReads" class="font-mono text-slate-900 tabular-nums">0</strong>
+                </div>
+                <div>
+                  <span class="text-slate-500 block text-[11px]">Consultas pagadas IA</span>
+                  <strong id="creatorAgentPaid" class="font-mono text-orange-600 tabular-nums">0</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex-1 rounded-xl bg-slate-50/50 border border-slate-200 p-3.5 flex flex-col">
+              <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-200/70">
+                <span class="text-xs font-semibold text-slate-800">Movimientos y comprobante</span>
+                <span class="font-mono text-[10px] text-slate-400">Crónica Regia</span>
+              </div>
+              <div id="creatorLedger" class="flex-1 space-y-2 text-xs text-slate-500">
+                <p class="text-slate-400 italic">Aún no se registran cobros HTTP 402 en esta sesión.</p>
+              </div>
+              <button id="openReceiptBtn" type="button" class="hidden mt-3 w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors">
+                Ver comprobante detallado CoDi
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ACTO 5 & 6: ARQUITECTURA HECHA EN MÉXICO -->
+  <section id="arquitectura" class="py-16 lg:py-20 bg-white">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10">
+      <div class="max-w-2xl">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-700">Construido para el ecosistema mexicano</p>
+        <h2 class="mt-2 font-display font-extrabold text-3xl text-slate-900 tracking-tight">
+          Prototipo funcional listo para medios independientes
+        </h2>
+        <p class="mt-3 text-sm sm:text-base text-slate-600">
+          Combinamos el estándar web abierto con la infraestructura financiera mexicana para que cualquier medio en WordPress pueda participar en la economía de agentes.
+        </p>
+      </div>
+
+      <div class="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div class="p-5 rounded-2xl bg-slatebg border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-blue-600">CMS</span>
+          <h3 class="mt-1.5 font-display font-bold text-base text-slate-900">Plugin de WordPress</h3>
+          <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">Define precios por artículo en MXN, sirve Markdown/JSON a agentes y muestra estadísticas al editor.</p>
+        </div>
+        <div class="p-5 rounded-2xl bg-slatebg border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-orange-600">Cloud</span>
+          <h3 class="mt-1.5 font-display font-bold text-base text-slate-900">Backend Serverless AWS</h3>
+          <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">Gestiona presupuestos, autorizaciones, tokens de relectura gratuita y emisión de comprobantes.</p>
+        </div>
+        <div class="p-5 rounded-2xl bg-slatebg border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-emerald-700">Pagos MX</span>
+          <h3 class="mt-1.5 font-display font-bold text-base text-slate-900">CoDi mediante pey</h3>
+          <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">Recargas autorizadas desde la app bancaria mexicana en pesos, sin tarjetas internacionales ni cripto obligatorio.</p>
+        </div>
+        <div class="p-5 rounded-2xl bg-slatebg border border-slate-200/80">
+          <span class="font-mono text-xs font-semibold text-slate-700">Agentes</span>
+          <h3 class="mt-1.5 font-display font-bold text-base text-slate-900">Python, CLI y MCP</h3>
+          <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">Agente compatible que descubre tarifas HTTP 402, respeta topes de gasto y cita cada fuente pagada.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="bg-slatebg border-t border-slate-200 py-8">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+      <div class="flex items-center gap-2 font-semibold text-slate-800">
+        <span>Peaje 402</span>
+        <span class="text-slate-300">•</span>
+        <span class="font-normal text-slate-500">Lectura gratuita para personas. Acceso remunerado para agentes.</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 justify-center sm:justify-end">
+        <a href="/demo" class="text-orange-700 font-semibold hover:underline">Demo jurado clásica (/demo)</a>
+        <span class="hidden sm:inline text-slate-300">·</span>
+        <span>Proyecto independiente · sin relación comercial con Cloudflare</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Receipt Modal -->
+  <div id="receiptModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div>
+          <p class="font-mono text-[11px] text-emerald-400">COMPROBANTE DE INVESTIGACIÓN</p>
+          <h3 class="font-display font-bold text-base">Peaje 402 · Crónica Regia</h3>
+        </div>
+        <button id="closeReceiptBtn" type="button" class="text-slate-400 hover:text-white text-lg leading-none" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="receiptModalBody" class="p-5 font-mono text-xs space-y-3 text-slate-700">
+        <div class="flex justify-between border-b border-dashed border-slate-200 pb-2">
+          <span class="text-slate-500">Método:</span>
+          <span class="font-semibold text-emerald-700">CoDi vía pey (Simulado)</span>
+        </div>
+        <p class="text-slate-400">Abre este modal al completar el paso 12.</p>
+      </div>
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+        <button id="closeReceiptBtn2" type="button" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800">Cerrar comprobante</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/demo/static/demo-service.js"></script>
+  <script src="/demo/static/highway.js"></script>
+  <script src="/demo/static/landing-demo.js"></script>
+</body>
+</html>

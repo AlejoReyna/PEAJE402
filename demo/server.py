@@ -25,6 +25,7 @@ from demo.session_service import DemoService  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "demo.html"
+LANDING_PATH = Path(__file__).resolve().parent / "templates" / "landing.html"
 SESSION_COOKIE = "peaje_demo_session"
 
 
@@ -77,11 +78,19 @@ def make_handler(service: DemoService):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
-            if path == "/":
-                self.send_response(302)
-                self.send_header("Location", "/demo")
-                self.end_headers()
-                return
+            if path in ("/", "/index.html"):
+                html = LANDING_PATH.read_bytes()
+                return self._send(200, html, "text/html; charset=utf-8")
+
+            if path == "/demo/classic":
+                session, is_new = self._session()
+                html = TEMPLATE_PATH.read_bytes()
+                return self._send(
+                    200,
+                    html,
+                    "text/html; charset=utf-8",
+                    set_sid=session.session_id if is_new else None,
+                )
 
             if path == "/favicon.ico":
                 self.send_response(204)
@@ -201,7 +210,10 @@ def main(argv=None):
 
     service = DemoService(Path(args.catalog), args.sim_control_token, local_wp_admin_url=args.local_wp_admin_url)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(service))
-    print(f"Peaje 402 Demo lista en http://{args.host}:{args.port}/demo (Simulación · sin movimiento de dinero)", flush=True)
+    print(
+        f"Peaje 402 lista en http://{args.host}:{args.port}/ (landing) y http://{args.host}:{args.port}/demo (jurado clásico)",
+        flush=True,
+    )
     server.serve_forever()
 
 

@@ -33,7 +33,8 @@ make demo
 
 Esto empaqueta `dist/peaje-402.zip`, levanta MariaDB, DynamoDB Local, backend local y **WordPress real**, instala ese ZIP, siembra 3 artículos ficticios de Monterrey (*Crónica Regia*: `$5`, `$5` y `$8`) y abre:
 
-- **Demo interactiva del jurado:** `http://127.0.0.1:8400/demo`
+- **Landing + demo de 12 pasos:** `http://127.0.0.1:8400/`
+- **Demo interactiva del jurado (clásica):** `http://127.0.0.1:8400/demo`
 - **WordPress real:** `http://127.0.0.1:8401/`
 - **Panel del editor en WordPress:** `http://127.0.0.1:8401/wp-admin/admin.php?page=peaje402`
 
