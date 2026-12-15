@@ -3,8 +3,8 @@ use PHPUnit\Framework\TestCase;
 
 class X402Test extends TestCase {
 	public function test_payment_required_shape() {
-		$post = array( 'title' => 'Hola', 'url' => 'https://blog.test/hola/', 'summary' => 'Dos líneas.' );
-		$site = array( 'site_id' => 'site_abc', 'api_url' => 'https://api.test/', 'pocket_topup_cents' => 5000 );
+		$post = array( 'id' => '99', 'title' => 'Hola', 'url' => 'https://blog.test/hola/', 'summary' => 'Dos líneas.' );
+		$site = array( 'site_id' => 'site_abc', 'api_url' => 'http://backend:8402/', 'public_api_url' => 'https://api.test/', 'pocket_topup_cents' => 1000 );
 		$r    = Peaje402_X402::payment_required( $post, $site, 500 );
 		$this->assertSame( 402, $r['status'] );
 		$this->assertSame( '5.00', $r['headers']['crawler-price'] );
@@ -15,7 +15,9 @@ class X402Test extends TestCase {
 		$this->assertSame( array( 'codi-prepaid', 'codi:mx', '5.00', 'MXN', 'site_abc' ),
 			array( $a['scheme'], $a['network'], $a['amount'], $a['asset'], $a['payTo'] ) );
 		$this->assertSame( 'https://api.test/agents/request', $a['extra']['request_endpoint'] );
-		$this->assertSame( '50.00', $a['extra']['pocket_topup'] );
+		$this->assertSame( '99', $a['extra']['post_id'] );
+		$this->assertSame( '10.00', $a['extra']['pocket_topup'] );
+		$this->assertStringNotContainsString( 'pip install peaje402', $a['extra']['client'] );
 		$this->assertSame( 'Dos líneas.', $body['resource']['description'] );
 	}
 

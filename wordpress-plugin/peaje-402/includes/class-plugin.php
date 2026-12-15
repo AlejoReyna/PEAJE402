@@ -1,14 +1,14 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-/** Ganchos de WordPress del lado público: 402 a agentes, muro opcional para personas, REST y bloque. */
+/** Ganchos de WordPress del lado público: 402 a agentes, muro opcional para personas, caché segura, REST y bloque. */
 class Peaje402_Plugin {
-	const OPTION        = 'peaje402_settings';
-	const SECRET_OPTION = 'peaje402_site_secret';
-	const PRICE_META    = '_peaje402_price';
-	const READER_COOKIE = 'peaje402_reader';
+	const OPTION         = 'peaje402_settings';
+	const SECRET_OPTION  = 'peaje402_site_secret';
+	const PRICE_META     = '_peaje402_price';
+	const READER_COOKIE  = 'peaje402_reader';
 	const PENDING_COOKIE = 'peaje402_pending';
-	const CUT_MARKER    = '<!--peaje402-corte-->';
+	const CUT_MARKER     = '<!--peaje402-corte-->';
 
 	/** @var self|null */
 	private static $instance;
@@ -25,12 +25,13 @@ class Peaje402_Plugin {
 	public static function defaults() {
 		return array(
 			'api_url'            => defined( 'PEAJE402_API_URL' ) ? PEAJE402_API_URL : '',
+			'public_api_url'     => defined( 'PEAJE402_PUBLIC_API_URL' ) ? PEAJE402_PUBLIC_API_URL : '',
 			'site_id'            => '',
 			'webhook_url'        => '',
 			'webhook_configured' => false,
 			'mode'               => 'bots',   // bots = solo agentes pagan | all = también personas
 			'price_cents'        => 500,
-			'topup_cents'        => 5000,
+			'topup_cents'        => 1000,
 			'cut_paragraphs'     => 2,
 			'agents'             => implode( "\n", Peaje402_Detector::DEFAULT_AGENTS ),
 			'free'               => implode( "\n", Peaje402_Detector::DEFAULT_FREE ),
@@ -44,8 +45,12 @@ class Peaje402_Plugin {
 
 	public static function backend( array $s = null ) {
 		$s = $s ? $s : self::settings();
-		return new Peaje402_Backend( $s['api_url'], $s['site_id'], (string) get_option( self::SECRET_OPTION, '' ),
-			new Peaje402_WP_Transport() );
+		return new Peaje402_Backend(
+			$s['api_url'],
+			$s['site_id'],
+			(string) get_option( self::SECRET_OPTION, '' ),
+			new Peaje402_WP_Transport()
+		);
 	}
 
 	public static function detector( array $s ) {
@@ -72,11 +77,19 @@ class Peaje402_Plugin {
 
 	public function boot() {
 		add_action( 'template_redirect', array( $this, 'maybe_gate_agent' ), 0 );
+		add_filter( 'wp_headers', array( $this, 'add_cache_separation_headers' ), 20 );
 		add_filter( 'the_content', array( $this, 'maybe_cut_for_people' ), 20 );
-		add_filter( 'rest_prepare_post', array( $this, 'protect_rest' ), 10, 3 );
+		foreach ( self::post_types() as $type ) {
+			add_filter( 'rest_prepare_' . $type, array( $this, 'protect_rest' ), 10, 3 );
+		}
 		add_filter( 'the_content_feed', array( $this, 'protect_feed' ), 99 );
 		add_filter( 'the_excerpt_rss', array( $this, 'protect_feed' ), 99 );
+		add_filter( 'the_excerpt_embed', array( $this, 'protect_feed' ), 99 );
+		// Archivos, búsqueda y portada: a un agente solo se le entrega el resumen de los artículos de pago.
+		add_filter( 'get_the_excerpt', array( $this, 'protect_listing_excerpt' ), 99, 2 );
+		add_filter( 'the_content', array( $this, 'protect_listing_content' ), 98 );
 		add_action( 'rest_api_init', array( $this, 'routes' ) );
+		add_action( 'parse_request', array( $this, 'maybe_well_known' ), 0 );
 		add_action( 'init', array( $this, 'register_block' ) );
 		add_action( 'init', array( $this, 'register_meta' ) );
 		add_action( 'wp_enqueue_scripts', array( $this, 'assets' ) );
@@ -84,21 +97,55 @@ class Peaje402_Plugin {
 
 	// ----------------------------------------------------------------- agentes
 
+	/** Evita que una caché HTTP sirva HTML humano a un agente de IA o viceversa. */
+	public function add_cache_separation_headers( $headers ) {
+		if ( ! is_singular( self::post_types() ) ) {
+			return $headers;
+		}
+		$post = get_queried_object();
+		if ( ! $post instanceof WP_Post || self::price_for( $post->ID ) <= 0 ) {
+			return $headers;
+		}
+		$existing = isset( $headers['Vary'] ) ? (string) $headers['Vary'] : '';
+		$tokens   = array_filter( array_map( 'trim', explode( ',', $existing ) ) );
+		foreach ( array( 'User-Agent', 'Accept', 'Authorization' ) as $need ) {
+			if ( ! in_array( $need, $tokens, true ) ) {
+				$tokens[] = $need;
+			}
+		}
+		$headers['Vary'] = implode( ', ', $tokens );
+		return $headers;
+	}
+
 	public function maybe_gate_agent() {
-		if ( ! is_singular( self::post_types() ) || is_preview() || current_user_can( 'edit_posts' ) ) {
+		if ( ! is_singular( self::post_types() ) || is_preview() ) {
 			return;
 		}
 		$post = get_queried_object();
 		if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status || post_password_required( $post ) ) {
 			return;
 		}
+		// Solo quien puede editar ESTE artículo lo ve sin peaje (no cualquier usuario con edit_posts).
+		if ( current_user_can( 'edit_post', $post->ID ) ) {
+			return;
+		}
 		$s    = self::settings();
-		$gate = new Peaje402_Gate( self::detector( $s ), self::backend( $s ), array(
-			'site_id' => $s['site_id'], 'api_url' => $s['api_url'], 'pocket_topup_cents' => (int) $s['topup_cents'],
-		) );
+		$gate = new Peaje402_Gate(
+			self::detector( $s ),
+			self::backend( $s ),
+			array(
+				'site_id'            => $s['site_id'],
+				'api_url'            => $s['api_url'],
+				'public_api_url'     => ! empty( $s['public_api_url'] ) ? $s['public_api_url'] : $s['api_url'],
+				'pocket_topup_cents' => (int) $s['topup_cents'],
+			)
+		);
 		$response = $gate->handle( self::request_headers(), $this->post_info( $post, $s ) );
 		if ( null === $response ) {
 			return;
+		}
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true ); // Evita que plugins de caché guarden 402 o Markdown pagado.
 		}
 		status_header( $response['status'] );
 		foreach ( $response['headers'] as $name => $value ) {
@@ -124,7 +171,7 @@ class Peaje402_Plugin {
 
 	public function full_markdown( WP_Post $post ) {
 		$this->rendering_full = true;
-		$GLOBALS['post'] = $post; // phpcs:ignore WordPress.WP.GlobalVariablesOverride
+		$GLOBALS['post']      = $post; // phpcs:ignore WordPress.WP.GlobalVariablesOverride
 		setup_postdata( $post );
 		$html = apply_filters( 'the_content', $post->post_content );
 		wp_reset_postdata();
@@ -134,27 +181,45 @@ class Peaje402_Plugin {
 
 	public static function request_headers() {
 		$headers = array();
-		foreach ( $_SERVER as $key => $value ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-			if ( 0 === strpos( $key, 'HTTP_' ) ) {
-				$headers[ strtolower( str_replace( '_', '-', substr( $key, 5 ) ) ) ] = wp_unslash( $value );
+		if ( function_exists( 'getallheaders' ) ) {
+			$all = getallheaders();
+			if ( is_array( $all ) ) {
+				foreach ( $all as $k => $v ) {
+					$headers[ strtolower( (string) $k ) ] = wp_unslash( (string) $v );
+				}
 			}
 		}
-		// Algunos servidores (Apache + PHP-FPM) esconden Authorization.
+		foreach ( $_SERVER as $key => $value ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+			if ( 0 === strpos( $key, 'HTTP_' ) ) {
+				$name = strtolower( str_replace( '_', '-', substr( $key, 5 ) ) );
+				if ( ! isset( $headers[ $name ] ) || '' === $headers[ $name ] ) {
+					$headers[ $name ] = wp_unslash( $value );
+				}
+			}
+		}
+		// Algunos servidores (Apache + PHP-FPM / mod_rewrite) esconden Authorization.
 		if ( empty( $headers['authorization'] ) && ! empty( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) ) {
 			$headers['authorization'] = wp_unslash( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ); // phpcs:ignore
 		}
 		return $headers;
 	}
 
-	/** La API REST y los feeds no deben regalar el texto que en la página se cobra. */
+	/** La API REST y los feeds no deben regalar el texto que en la página se cobra a agentes. */
 	public function protect_rest( $response, $post, $request ) {
 		if ( self::price_for( $post->ID ) > 0 && ! current_user_can( 'edit_post', $post->ID ) ) {
 			$data = $response->get_data();
 			if ( isset( $data['content'] ) ) {
 				$data['content']['rendered']  = '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>';
 				$data['content']['protected'] = true;
-				$data['peaje402']             = array( 'price' => Peaje402_Money::fmt( self::price_for( $post->ID ) ),
-					'currency' => 'MXN', 'url' => get_permalink( $post ) );
+				if ( isset( $data['excerpt'] ) ) {
+					$data['excerpt']['rendered'] = '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>';
+				}
+				$data['peaje402']             = array(
+					'price'    => Peaje402_Money::fmt( self::price_for( $post->ID ) ),
+					'currency' => 'MXN',
+					'scheme'   => Peaje402_X402::SCHEME,
+					'url'      => get_permalink( $post ),
+				);
 				$response->set_data( $data );
 			}
 		}
@@ -169,12 +234,41 @@ class Peaje402_Plugin {
 		return $content;
 	}
 
+	/** ¿La petición actual parece de un agente? (heurística cooperativa, igual que en el artículo). */
+	private function is_agent_request() {
+		static $memo = null;
+		if ( null === $memo ) {
+			$who  = self::detector( self::settings() )->classify( self::request_headers() );
+			$memo = ! empty( $who['agent'] );
+		}
+		return $memo;
+	}
+
+	public function protect_listing_excerpt( $excerpt, $post = null ) {
+		$post = get_post( $post );
+		if ( is_singular() || ! $post || self::price_for( $post->ID ) <= 0 || current_user_can( 'edit_post', $post->ID ) ) {
+			return $excerpt;
+		}
+		return $this->is_agent_request() ? Peaje402_Markdown::summary( $post->post_content ) : $excerpt;
+	}
+
+	public function protect_listing_content( $content ) {
+		if ( $this->rendering_full || is_singular() || is_feed() ) {
+			return $content;
+		}
+		$post = get_post();
+		if ( ! $post || self::price_for( $post->ID ) <= 0 || current_user_can( 'edit_post', $post->ID ) ) {
+			return $content;
+		}
+		return $this->is_agent_request() ? '<p>' . esc_html( Peaje402_Markdown::summary( $post->post_content ) ) . '</p>' : $content;
+	}
+
 	// ------------------------------------------------------------------ personas
 
 	public function maybe_cut_for_people( $content ) {
 		$s = self::settings();
 		if ( $this->rendering_full || 'all' !== $s['mode'] || ! is_singular( self::post_types() ) || ! in_the_loop()
-			|| ! is_main_query() || current_user_can( 'edit_posts' ) || empty( $s['site_id'] ) ) {
+			|| ! is_main_query() || current_user_can( 'edit_post', get_the_ID() ) || empty( $s['site_id'] ) ) {
 			return $content;
 		}
 		$post  = get_post();
@@ -217,8 +311,10 @@ class Peaje402_Plugin {
 			return array( 'unlocked' => true, 'balance' => null );
 		}
 		$res = self::backend()->unlocked( $key, $post_id );
-		$out = array( 'unlocked' => ! empty( $res['data']['unlocked'] ),
-			'balance' => isset( $res['data']['balance'] ) ? Peaje402_Money::to_cents( $res['data']['balance'] ) : null );
+		$out = array(
+			'unlocked' => ! empty( $res['data']['unlocked'] ),
+			'balance'  => isset( $res['data']['balance'] ) ? Peaje402_Money::to_cents( $res['data']['balance'] ) : null,
+		);
 		if ( $out['unlocked'] ) {
 			set_transient( $cache_key, 1, 10 * MINUTE_IN_SECONDS );
 		}
@@ -270,9 +366,67 @@ class Peaje402_Plugin {
 		register_rest_route( 'peaje402/v1', '/reader/topup/(?P<id>req_[0-9a-f]{28})', array(
 			'methods' => 'GET', 'callback' => array( $this, 'rest_topup_status' ), 'permission_callback' => '__return_true',
 		) );
+		register_rest_route( 'peaje402/v1', '/discovery', array(
+			'methods' => 'GET', 'callback' => array( $this, 'rest_discovery' ), 'permission_callback' => '__return_true',
+		) );
 		register_rest_route( 'peaje402/v1', '/reader/unlock', array(
 			'methods' => 'POST', 'callback' => array( $this, 'rest_unlock' ), 'permission_callback' => array( $this, 'same_origin' ),
 		) );
+	}
+
+	/**
+	 * Documento de descubrimiento: cómo paga un agente en este sitio.
+	 * Es el esquema propio de Peaje 402 (codi-prepaid), no un estándar global.
+	 * No incluye secretos, llaves ni datos de lectores.
+	 */
+	public static function discovery_document( array $s = null ) {
+		$s         = $s ? $s : self::settings();
+		$connected = ! empty( $s['site_id'] ) && ! empty( $s['api_url'] );
+		$announced = ! empty( $s['public_api_url'] ) ? $s['public_api_url'] : $s['api_url'];
+		$api       = rtrim( (string) $announced, '/' );
+		return array(
+			'protocol'         => 'peaje402-codi-prepaid',
+			'version'          => PEAJE402_VERSION,
+			'note'             => 'Esquema propio de Peaje 402 sobre HTTP 402. No es un estándar global ni usa blockchain.',
+			'connected'        => $connected,
+			'site_id'          => $connected ? (string) $s['site_id'] : '',
+			'currency'         => 'MXN',
+			'humans'           => 'free',
+			'default_price'    => Peaje402_Money::fmt( (int) $s['price_cents'] ),
+			'pocket_topup'     => Peaje402_Money::fmt( (int) $s['topup_cents'] ),
+			'payment_method'   => 'CoDi (push de cobro vía pey)',
+			'formats'          => array( 'text/markdown', 'application/json' ),
+			'price_header'     => 'crawler-price',
+			'max_price_header' => 'crawler-max-price',
+			'endpoints'        => $connected ? array(
+				'signup'  => $api . '/agents',
+				'request' => $api . '/agents/request',
+				'grants'  => $api . '/agents/grants',
+			) : new stdClass(),
+			'rereads'          => 'Releer un artículo ya pagado por la misma cuenta es gratis.',
+		);
+	}
+
+	public function rest_discovery() {
+		$res = rest_ensure_response( self::discovery_document() );
+		$res->header( 'Cache-Control', 'public, max-age=300' );
+		return $res;
+	}
+
+	/** Sirve /.well-known/peaje402.json sin depender de reglas de reescritura. */
+	public function maybe_well_known( $wp ) {
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$path = (string) wp_parse_url( $uri, PHP_URL_PATH );
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		if ( rtrim( $home, '/' ) . '/.well-known/peaje402.json' !== $path ) {
+			return;
+		}
+		status_header( 200 );
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'Cache-Control: public, max-age=300' );
+		header( 'X-Content-Type-Options: nosniff' );
+		echo Peaje402_X402::json( self::discovery_document() ); // phpcs:ignore WordPress.Security.EscapeOutput
+		exit;
 	}
 
 	/** Las cookies van con SameSite=Lax; además rechazamos POST de otro origen. */
@@ -327,8 +481,8 @@ class Peaje402_Plugin {
 			self::set_cookie( self::READER_COOKIE, $key, 90 * DAY_IN_SECONDS );
 			delete_transient( 'peaje402_req_' . $id );
 			if ( $pending['post_id'] ) {
-				$price = self::price_for( $pending['post_id'] );
-				$c     = $price ? $backend->charge( $key, $pending['post_id'], $price, null, get_the_title( $pending['post_id'] ) ) : null;
+				$price           = self::price_for( $pending['post_id'] );
+				$c               = $price ? $backend->charge( $key, $pending['post_id'], $price, null, get_the_title( $pending['post_id'] ) ) : null;
 				$out['unlocked'] = $c && ! empty( $c['data']['ok'] );
 			}
 		}
@@ -346,14 +500,21 @@ class Peaje402_Plugin {
 		if ( 200 !== $res['status'] ) {
 			return new WP_Error( 'peaje402_backend', 'No pudimos cobrar.', array( 'status' => 503 ) );
 		}
-		return array( 'ok' => ! empty( $res['data']['ok'] ), 'reason' => isset( $res['data']['reason'] ) ? $res['data']['reason'] : null,
-			'balance' => isset( $res['data']['balance'] ) ? $res['data']['balance'] : null );
+		return array(
+			'ok'      => ! empty( $res['data']['ok'] ),
+			'reason'  => isset( $res['data']['reason'] ) ? $res['data']['reason'] : null,
+			'balance' => isset( $res['data']['balance'] ) ? $res['data']['balance'] : null,
+		);
 	}
 
 	private static function set_cookie( $name, $value, $ttl ) {
 		setcookie( $name, $value, array(
-			'expires' => time() + $ttl, 'path' => COOKIEPATH ? COOKIEPATH : '/', 'domain' => COOKIE_DOMAIN,
-			'secure' => is_ssl(), 'httponly' => true, 'samesite' => 'Lax',
+			'expires'  => time() + $ttl,
+			'path'     => COOKIEPATH ? COOKIEPATH : '/',
+			'domain'   => COOKIE_DOMAIN,
+			'secure'   => is_ssl(),
+			'httponly' => true,
+			'samesite' => 'Lax',
 		) );
 	}
 
@@ -362,10 +523,12 @@ class Peaje402_Plugin {
 	public function register_meta() {
 		foreach ( self::post_types() as $type ) {
 			register_post_meta( $type, self::PRICE_META, array(
-				'type' => 'string', 'single' => true, 'show_in_rest' => false,
+				'type'              => 'string',
+				'single'            => true,
+				'show_in_rest'      => false,
 				'sanitize_callback' => array( __CLASS__, 'sanitize_price' ),
-				'auth_callback' => function () {
-					return current_user_can( 'edit_posts' );
+				'auth_callback'     => function ( $allowed, $meta_key, $object_id ) {
+					return current_user_can( 'edit_post', (int) $object_id );
 				},
 			) );
 		}

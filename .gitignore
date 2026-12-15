@@ -9,3 +9,5 @@ dist/
 *.egg-info/
 .phpunit.result.cache
 .env
+.demo-state/
+evidence/

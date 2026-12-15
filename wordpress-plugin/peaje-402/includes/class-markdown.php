@@ -55,11 +55,23 @@ class Peaje402_Markdown {
 		return html_entity_decode( strip_tags( $html ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 	}
 
-	/** Las dos primeras oraciones (máx. 280 caracteres) para el resumen gratis del 402. */
-	public static function summary( $text, $max = 280 ) {
-		$text = trim( preg_replace( '/\s+/u', ' ', strip_tags( (string) $text ) ) );
+	/**
+	 * Resumen gratis del 402: las dos primeras oraciones, máx. 280 caracteres y nunca más de una
+	 * cuarta parte de las palabras del artículo (un texto corto no se regala completo en el resumen).
+	 */
+	public static function summary( $text, $max = 280, $share = 0.25 ) {
+		$text  = trim( preg_replace( '/\s+/u', ' ', strip_tags( (string) $text ) ) );
+		$words = '' === $text ? array() : preg_split( '/\s+/u', $text );
+		$cap   = (int) floor( count( $words ) * $share );
+		if ( $cap < 6 ) {
+			return '';
+		}
 		if ( preg_match( '/^(.+?[.!?])\s+(.+?[.!?])(\s|$)/u', $text, $m ) ) {
 			$text = $m[1] . ' ' . $m[2];
+		}
+		$summary_words = preg_split( '/\s+/u', $text );
+		if ( count( $summary_words ) > $cap ) {
+			$text = implode( ' ', array_slice( $summary_words, 0, $cap ) ) . '…';
 		}
 		if ( function_exists( 'mb_strlen' ) && mb_strlen( $text ) > $max ) {
 			$text = rtrim( mb_substr( $text, 0, $max - 1 ) ) . '…';

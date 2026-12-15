@@ -1,0 +1,9 @@
+3. Sintetizando CDK de ambos entornos con contexto sintético (sin deploy, sin credenciales)...
+Successfully synthesized to /home/user/peaje-402/backend/cdk.out
+Supply a stack id (Peaje402Piloto, Peaje402DemoPublica) to display its template.
+84 feature flags are not configured. Run 'cdk flags --unstable=flags' to learn more.
+4. Auditando plantilla CloudFormation sintetizada (cero modo centavos, cero /dev/pey, cero secretos en claro)...
+5. Ejecutando pruebas de infraestructura y seguridad...
+.............................................................            [100%]
+61 passed in 8.65s
+=== Preflight APROBADO (listo para relevo productivo con autorización posterior) ===

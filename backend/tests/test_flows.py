@@ -1,6 +1,7 @@
 from helpers import bearer, call, new_agent, register, signed, topup, webhook_call
 
 from peaje.pey import MockPey
+from peaje.service import SIMULATION_LABEL
 
 
 def charge(app, site, agent_key, post="101", price="5.00", **extra):
@@ -9,7 +10,12 @@ def charge(app, site, agent_key, post="101", price="5.00", **extra):
 
 
 def test_health(app):
-    assert call(app, "GET", "/health")[0] == 200
+    status, data = call(app, "GET", "/health")
+    assert status == 200
+    assert data["ok"] is True
+    assert data["simulation"] is True
+    assert data["simulation_label"] == SIMULATION_LABEL
+    assert "demo_cent_mode" not in data
 
 
 def test_register_site_returns_secret_and_webhook_url(app):
@@ -19,6 +25,7 @@ def test_register_site_returns_secret_and_webhook_url(app):
 
 
 def test_registration_token(app, service):
+    service.settings.allow_open_registration = False
     service.settings.registration_token = "abc"
     status, _ = call(app, "POST", "/sites", {"name": "x", "url": "https://x", "pey_api_key": "k"})
     assert status == 401
@@ -35,27 +42,28 @@ def test_agent_full_flow(app):
     # Sin bolsillo: el sitio debe responder 402
     status, out = charge(app, site, key)
     assert status == 200 and out == {"ok": False, "reason": "no_pocket", "balance": "0.00", "kind": "agent",
-                                     "pocket_topup": "50.00"}
+                                     "pocket_topup": "10.00"}
 
     req, view, tx = topup(app, site, agent)
-    assert MockPey.pushes[tx]["amount_cents"] == 5000 and MockPey.pushes[tx]["phone"] == "8112345678"
+    assert MockPey.pushes[tx]["amount_cents"] == 1000 and MockPey.pushes[tx]["phone"] == "8112345678"
     assert MockPey.pushes[tx]["api_key"] == "pey_test_key"  # la llave del dueño del sitio
-    assert view["status"] == "PAID" and view["balance"] == "50.00"
+    assert view["status"] == "PAID" and view["balance"] == "10.00"
 
     status, out = charge(app, site, key)
-    assert out["ok"] and out["charged"] == "5.00" and out["balance"] == "45.00"
+    assert out["ok"] and out["charged"] == "5.00" and out["balance"] == "5.00"
 
-    # Releer es gratis
+    # Releer es gratis y se registra en el panel del editor
     status, out = charge(app, site, key)
-    assert out["ok"] and out["charged"] == "0.00" and out["already_paid"] and out["balance"] == "45.00"
+    assert out["ok"] and out["charged"] == "0.00" and out["already_paid"] and out["balance"] == "5.00"
 
     status, me = call(app, "GET", "/agents/me", headers=bearer(agent))
-    assert me["pockets"][0]["balance"] == "45.00" and me["today_spent"] == "5.00" and me["phone"].endswith("5678")
+    assert me["pockets"][0]["balance"] == "5.00" and me["today_spent"] == "5.00" and me["phone"].endswith("5678")
 
     status, stats = signed(app, site, "GET", "/sites/me/stats")
-    assert stats["agents"] == {"total": "5.00", "charges": 1}
-    assert stats["topups"] == {"total": "50.00", "count": 1}
-    assert [m["type"] for m in stats["recent"]] == ["charge", "topup"] or len(stats["recent"]) == 2
+    assert stats["agents"] == {"total": "5.00", "charges": 1, "rereads": 1}
+    assert stats["topups"] == {"total": "10.00", "count": 1}
+    assert stats["pending_balance"] == "5.00"
+    assert sorted(m["type"] for m in stats["recent"]) == ["charge", "reread", "topup"]
 
 
 def test_pending_push_does_not_credit(app):
@@ -75,15 +83,18 @@ def test_pockets_are_per_site(app):
 
 def test_insufficient_and_limits(app):
     site = register(app)
-    agent = new_agent(app, pocket="12", max_article="10", daily_cap="15")
+    agent = new_agent(app, pocket="12", max_balance="20", max_article="10", daily_cap="15")
     topup(app, site, agent)
     key = agent["agent_key"]
     assert charge(app, site, key, post="1", price="11")[1]["reason"] == "over_max_article"
     assert charge(app, site, key, post="1", price="8")[1]["charged"] == "8.00"
-    assert charge(app, site, key, post="2", price="8")[1]["reason"] == "insufficient_pocket"
-    # recarga otra vez: el tope diario (15) frena el segundo cobro de 8
-    topup(app, site, agent)
+    # $8 + $8 = $16 > tope diario $15: debe negar por daily_cap antes de pedir recarga
     assert charge(app, site, key, post="2", price="8")[1]["reason"] == "daily_cap"
+    # $8 + $7 = $15 <= tope diario, pero saldo es $4 < $7: aquí sí falta bolsillo
+    assert charge(app, site, key, post="2", price="7")[1]["reason"] == "insufficient_pocket"
+    # recarga otra vez: ahora sí alcanza para $7, y $8 sigue frenado por tope diario
+    topup(app, site, agent)
+    assert charge(app, site, key, post="3", price="8")[1]["reason"] == "daily_cap"
     assert charge(app, site, key, post="2", price="7")[1]["charged"] == "7.00"
     assert charge(app, site, key, post="3", price="5", max_price="4")[1]["reason"] == "over_max_price"
 
@@ -98,22 +109,28 @@ def test_bad_signature_rejected(app):
 def test_webhook_credits_once(app):
     site, agent = register(app), new_agent(app)
     req, view, tx = topup(app, site, agent, approve=False)
-    event = {"type": "codi.pn.payment_received", "transactionId": tx, "amount": 50, "datePaid": 1765500000}
+    MockPey.approve(tx)  # el banco aprobó: pey confirma PAID en GET /transaction/{id}
+    event = MockPey.webhook_payload(tx)
     status, out = webhook_call(app, site, event)
     assert status == 200 and out["credited"] is True
     status, out = webhook_call(app, site, event)
     assert out["credited"] is False
     status, view = call(app, "GET", f"/agents/request/{req['request_id']}", headers=bearer(agent))
-    assert view["status"] == "PAID" and view["balance"] == "50.00"
+    assert view["status"] == "PAID" and view["balance"] == "10.00"
 
 
-def test_webhook_rejects_bad_signature_and_mismatch(app):
+def test_webhook_rejects_bad_signature_and_mismatch(app, monkeypatch):
+    from helpers import pey_lookup_down
+
+    pey_lookup_down(monkeypatch)  # sin consulta a pey, el importe del evento decide
     site, agent = register(app), new_agent(app)
     _, _, tx = topup(app, site, agent, approve=False)
-    event = {"type": "codi.pn.payment_received", "transactionId": tx, "amount": 50}
+    event = MockPey.webhook_payload(tx)
+    event["status"] = "PAID"
     assert webhook_call(app, site, event, secret="whsec_" + "QUJD" * 8)[0] == 401
     status, out = webhook_call(app, site, dict(event, amount=1))
     assert out["credited"] is False
+    assert out["status"] == "AMOUNT_MISMATCH"
     assert charge(app, site, agent["agent_key"])[1]["reason"] == "no_pocket"
 
 
@@ -132,21 +149,14 @@ def test_webhook_without_secret(app):
 
 
 def test_push_rate_limit(app):
-    site, agent = register(app), new_agent(app)
-    for _ in range(3):
-        assert call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(agent))[0] == 202
-    status, out = call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(agent))
+    site = register(app)
+    # 3 distintos sitios/agentes con el mismo celular para no reutilizar la misma intención abierta
+    for i in range(3):
+        ag = new_agent(app, max_balance="200")
+        assert call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(ag))[0] == 202
+    ag4 = new_agent(app)
+    status, out = call(app, "POST", "/agents/request", {"site_id": site["site_id"]}, bearer(ag4))
     assert status == 429 and out["error"] == "too_many_pushes"
-
-
-def test_demo_cent_mode(app, service):
-    service.settings.demo_cent_mode = True
-    site, agent = register(app), new_agent(app)
-    _, view, tx = topup(app, site, agent)
-    assert MockPey.pushes[tx]["amount_cents"] == 1
-    assert view["balance"] == "50.00" and view["charged"] == "0.01"
-    _, stats = signed(app, site, "GET", "/sites/me/stats")
-    assert stats["topups"]["total"] == "0.01"  # lo que de verdad entró a la CLABE
 
 
 def test_reader_flow(app):
@@ -165,7 +175,7 @@ def test_reader_flow(app):
     assert signed(app, site, "POST", "/unlocked", {"account_key": key, "post_id": "7"})[1] == {"unlocked": True,
                                                                                                "balance": "45.00"}
     _, stats = signed(app, site, "GET", "/sites/me/stats")
-    assert stats["readers"] == {"total": "5.00", "charges": 1}
+    assert stats["readers"] == {"total": "5.00", "charges": 1, "rereads": 0}
 
 
 def test_reader_request_of_other_site_hidden(app):

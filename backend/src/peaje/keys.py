@@ -1,4 +1,4 @@
-"""Llaves, identificadores y firmas HMAC entre el plugin y el backend."""
+"""Llaves, identificadores, pases de alcance restringido y firmas HMAC."""
 from __future__ import annotations
 
 import hashlib
@@ -7,6 +7,7 @@ import secrets
 import time
 
 AGENT_PREFIX = "pk_agent_"
+GRANT_PREFIX = "pk_grant_"
 READER_PREFIX = "pk_reader_"
 SITE_SECRET_PREFIX = "ss_"
 SIGNATURE_TOLERANCE_SECONDS = 300
@@ -18,7 +19,12 @@ def new_id(prefix: str) -> str:
 
 
 def new_account_key(kind: str) -> str:
-    prefix = AGENT_PREFIX if kind == "agent" else READER_PREFIX
+    if kind == "agent":
+        prefix = AGENT_PREFIX
+    elif kind == "grant":
+        prefix = GRANT_PREFIX
+    else:
+        prefix = READER_PREFIX
     return prefix + secrets.token_urlsafe(24)
 
 
@@ -27,16 +33,30 @@ def new_site_secret() -> str:
 
 
 def key_hash(key: str) -> str:
-    """Solo guardamos el hash de la llave de cuenta, nunca la llave."""
+    """Solo guardamos el hash de la llave de cuenta o pase, nunca la llave."""
     return hashlib.sha256(key.encode()).hexdigest()
 
 
 def account_kind(key: str) -> str | None:
+    if not isinstance(key, str):
+        return None
     if key.startswith(AGENT_PREFIX) and len(key) > len(AGENT_PREFIX) + 16:
         return "agent"
+    if key.startswith(GRANT_PREFIX) and len(key) > len(GRANT_PREFIX) + 16:
+        return "grant"
     if key.startswith(READER_PREFIX) and len(key) > len(READER_PREFIX) + 16:
         return "reader"
     return None
+
+
+def short_ref(value: str | None) -> str:
+    """Referencia sanitizada y abreviada para auditoría, panel y recibos."""
+    if not value or not isinstance(value, str):
+        return ""
+    clean = "".join(ch for ch in value if ch.isalnum() or ch in ("_", "-"))
+    if len(clean) <= 12:
+        return clean
+    return f"{clean[:6]}…{clean[-4:]}"
 
 
 def sign(secret: str, timestamp: str, method: str, path: str, body: bytes) -> str:

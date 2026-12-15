@@ -1,94 +1,87 @@
-# Desplegar Peaje 402
+# Desplegar Peaje 402 con AWS CDK
 
-Pasos para llevar Peaje 402 de este repositorio a AWS y a un WordPress real. Nada de esto se ha corrido todavía: el código se probó con mocks, `cdk synth` y pruebas locales.
+Todo el proyecto se despliega con CDK, en dos pilas independientes de `backend/app.py`:
 
-Las llaves (AWS, pey, webhook) nunca van en un chat ni en git. Van en tu terminal, en el asistente del plugin o en variables de entorno.
+| Pila | Para qué | Qué crea |
+|---|---|---|
+| `Peaje402Piloto` | Backend productivo con pey real | API Gateway HTTP, Lambda Python 3.12 (ARM64), DynamoDB, KMS con rotación, permiso de lectura a un parámetro SSM |
+| `Peaje402DemoPublica` | Demo pública para el jurado, sin dinero | VPC con una subred pública, EC2 t4g.medium (Amazon Linux 2023), CloudFront con HTTPS, rol mínimo, un parámetro SSM con el dominio |
 
-## 1. Repositorio privado
+> Nada de esto se ha desplegado. Hasta hoy solo se ha corrido `cdk synth` con contexto sintético. Desplegar necesita la autorización de Alexis, su cuenta de AWS y, para el piloto, una llave de pey.
+
+## 1. Requisitos
+
+- Cuenta de AWS con permiso para CloudFormation en `us-east-2`, y la CLI de AWS configurada con un perfil propio.
+- Node 18 o más nuevo y Python 3.12.
+- `python3 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt` (o `make demo`, que lo prepara).
+
+## 2. Verificar sin credenciales
 
 ```bash
-cd peaje-402
-git remote add origin git@github.com:<tu-usuario>/peaje-402.git   # repo privado, créalo primero en GitHub
-git push -u origin main
+make preflight      # ZIP + SHA-256, cdk synth de ambas pilas con -c sintetico=true, auditoría de la plantilla y pruebas
+make test-cdk       # solo la síntesis
 ```
 
-## 2. Lo que necesitas de pey
-
-- **Llave de API** del proyecto con el que vas a cobrar (la del dueño del blog).
-- **Secreto del webhook** (`whsec_...`). Es opcional: sin él, el backend confirma cada pago consultando a pey, pero tarda unos segundos más.
-- **bankAccountId**: solo si tu cuenta de pey tiene más de una cuenta bancaria y quieres elegir cuál recibe.
-
-## 3. Desplegar el backend en AWS
-
-Con credenciales de AWS configuradas en tu terminal (`aws configure` o `AWS_PROFILE`), en `us-east-2`:
+## 3. Bootstrap (una vez por cuenta y región)
 
 ```bash
 cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-npx aws-cdk@2 bootstrap aws://<cuenta>/us-east-2          # solo la primera vez en la cuenta
-
-# demo: cada push cobra 1 centavo real y abona el monto completo
-npx aws-cdk@2 deploy Peaje402Backend -c demo_cent_mode=1 -c registration_token="$(openssl rand -hex 16)"
+npx aws-cdk@2 bootstrap aws://<CUENTA>/us-east-2
 ```
 
-- Guarda el `registration_token` que generaste: el asistente del plugin lo pide para dar de alta un blog. Sin él, cualquiera podría registrar sitios en tu backend. Queda como variable de entorno del Lambda.
-- Copia la salida `ApiUrl`: es la URL del backend.
-- Prueba: `curl <ApiUrl>/health` debe responder `{"ok": true, "demo_cent_mode": true}`.
-- Para cobrar montos reales, despliega otra vez sin `-c demo_cent_mode=1`.
-
-## 4. WordPress de demo (opcional)
-
-Si no tienes un blog a la mano, el mismo CDK crea uno en Lightsail con la imagen de WordPress de Bitnami:
+## 4. Piloto productivo (`Peaje402Piloto`)
 
 ```bash
-npx aws-cdk@2 deploy Peaje402DemoWordPress -c demo_wordpress=true
+# Token de registro de sitios, como SecureString (nunca como -c en claro)
+aws ssm put-parameter --region us-east-2 --name /peaje402/piloto/registro \
+  --type SecureString --value "$(openssl rand -hex 24)"
+
+cd backend
+npx aws-cdk@2 deploy Peaje402Piloto \
+  -c entorno=piloto \
+  -c account=<CUENTA> \
+  -c registration_token_param=/peaje402/piloto/registro
+curl -fsS "<ApiUrl>/health"     # debe decir "environment": "production" y "simulation": false
 ```
 
-- La salida `WordPressIp` es la IP fija del blog.
-- La contraseña del admin (usuario `user`) está en el servidor: `ssh bitnami@<ip> cat bitnami_application_password`, con la llave SSH de Lightsail de us-east-2.
-- Para HTTPS, apunta un dominio a esa IP y corre `sudo /opt/bitnami/bncert-tool` en el servidor.
-- Publica 2 o 3 artículos con texto real para la demo.
+Después sigue `docs/PILOTO.md` para conectar el WordPress, registrar el webhook en pey y hacer el primer cobro de $10.
 
-## 5. Instalar el plugin
+## 5. Demo pública (`Peaje402DemoPublica`)
+
+1. Busca el id de la lista de prefijos de CloudFront de la región (es pública y administrada por AWS):
+
+   ```bash
+   aws ec2 describe-managed-prefix-lists --region us-east-2 \
+     --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
+     --query 'PrefixLists[0].PrefixListId' --output text
+   ```
+
+2. Despliega:
+
+   ```bash
+   cd backend
+   npx aws-cdk@2 deploy Peaje402DemoPublica \
+     -c entorno=demo \
+     -c account=<CUENTA> \
+     -c cloudfront_prefix_list_id=pl-xxxxxxxx
+   ```
+
+3. La salida `DemoUrl` es `https://<id>.cloudfront.net/demo`. La instancia tarda unos 5 a 10 minutos en instalar Docker, construir el backend, instalar WordPress con el plugin y sembrar Crónica Regia. El avance queda en `/var/log/peaje402-demo.log` (entra con `aws ssm start-session --target <InstanceId>`; no hay SSH).
+
+Qué corre dentro (archivo `deploy/cloud-demo/docker-compose.cloud.yml`): MariaDB, DynamoDB Local, el backend con pey simulado, WordPress real con el plugin instalado desde el ZIP, la app `/demo` y nginx con límites por visitante. Las credenciales se generan al azar en la instancia. Las rutas `/_sim` y `/dev` responden 404 desde fuera.
+
+Se probó en Docker local con un dominio de prueba: salud, `/demo`, WordPress, descubrimiento y bloqueo de rutas de simulación responden como se espera. El recorrido completo del agente a través de CloudFront no se ha probado porque requiere el despliegue.
+
+## 6. Costos
+
+No se tomaron precios en vivo de AWS: la página de precios de EC2 no muestra las tarifas en texto. Antes de desplegar, calcula en [calculator.aws](https://calculator.aws/) estos conceptos para `us-east-2`:
+
+- **Demo pública (fija mientras esté encendida):** una instancia `t4g.medium` Linux bajo demanda, 20 GB de EBS gp3, una IPv4 pública, transferencia y peticiones de CloudFront (bajo para un jurado; CloudFront tiene un plan gratuito de tarifa fija), y una Lambda del recurso personalizado que corre una vez. Para ahorrar, usa `-c demo_instance_type=t4g.small` (2 GB de memoria; justo para MariaDB y WordPress) y destruye la pila al terminar la evaluación con `npx aws-cdk@2 destroy Peaje402DemoPublica`.
+- **Piloto (por uso):** peticiones de API Gateway HTTP, invocaciones y GB-segundo de Lambda ARM, lecturas y escrituras bajo demanda de DynamoDB y su almacenamiento con PITR, una llave KMS al mes más sus llamadas, y logs de CloudWatch (2 semanas). Con tráfico de piloto (cientos de lecturas) el costo es bajo, pero confírmalo en la calculadora.
+
+## 7. Retirar
 
 ```bash
-bash scripts/zip-plugin.sh        # arma dist/peaje-402.zip
+npx aws-cdk@2 destroy Peaje402DemoPublica      # borra todo lo de la demo
+npx aws-cdk@2 destroy Peaje402Piloto           # la tabla y la llave KMS se conservan (RETAIN) por contabilidad
 ```
-
-En WordPress: Plugins > Añadir nuevo > Subir plugin > `peaje-402.zip` > Activar. Luego abre **Peaje 402** en el menú:
-
-1. **Tu cuenta de pey**: la llave y, si los tienes, el secreto del webhook y el bankAccountId.
-2. **Precio y modo**: precio por artículo, si cobras solo a agentes o también a humanos, el bolsillo sugerido y cuántos párrafos se ven gratis.
-3. **Conectar**: la `ApiUrl` y el `registration_token`. Al conectar, el panel muestra la URL del webhook.
-
-## 6. Webhook en pey
-
-En el portal de pey, registra la URL que muestra el panel (`<ApiUrl>/webhooks/pey/site_...`) para los eventos `codi.pn.payment_received`. Si pey te da el secreto al registrarlo, pégalo en Peaje 402 > Credenciales.
-
-## 7. Probar con un agente
-
-```bash
-pip install -e "agent[mcp]"
-peaje402 init --celular <10 dígitos> --api <ApiUrl> --tope-articulo 10 --bolsillo 50 --tope-dia 200
-peaje402 get https://<tu-blog>/<articulo>/
-```
-
-Te llega un push de CoDi al celular. Al aprobarlo en tu app del banco se abona el bolsillo y el artículo llega en markdown. La segunda lectura del mismo artículo es gratis, y otros artículos se pagan solos del bolsillo.
-
-Desde Claude Code: `claude mcp add peaje -- peaje402 mcp`, y pídele que lea el artículo.
-
-## 8. Video
-
-Guion corto sugerido (2 a 3 minutos):
-
-1. El dueño del blog instala el plugin y lo conecta en 3 pasos.
-2. Una persona abre el artículo en el navegador: lo lee gratis.
-3. Claude Code pide el mismo artículo: recibe el 402 con el precio.
-4. Llega el push de CoDi al celular, se aprueba, y Claude recibe el artículo.
-5. Claude lee otro artículo y lo paga solo del bolsillo, sin otro push.
-6. El panel de WordPress muestra el ingreso y el movimiento.
-
-## Antes de cobrar con CoDi real
-
-El paso 7 manda un push real y cobra dinero (1 centavo con `demo_cent_mode=1`). Hazlo tú, con tu celular, cuando todo lo anterior esté listo.

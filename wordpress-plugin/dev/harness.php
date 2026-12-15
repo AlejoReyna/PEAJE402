@@ -29,8 +29,12 @@ $headers = array_change_key_case( getallheaders(), CASE_LOWER );
 $base    = 'http://' . $_SERVER['HTTP_HOST'];
 $backend = new Peaje402_Backend( getenv( 'PEAJE402_API_URL' ), getenv( 'PEAJE402_SITE_ID' ), getenv( 'PEAJE402_SITE_SECRET' ),
 	new Peaje402_Curl_Transport() );
-$gate    = new Peaje402_Gate( new Peaje402_Detector(), $backend, array( 'site_id' => getenv( 'PEAJE402_SITE_ID' ),
-	'api_url' => getenv( 'PEAJE402_API_URL' ), 'pocket_topup_cents' => 5000 ) );
+$gate    = new Peaje402_Gate( new Peaje402_Detector(), $backend, array(
+	'site_id'            => getenv( 'PEAJE402_SITE_ID' ),
+	'api_url'            => getenv( 'PEAJE402_API_URL' ),
+	'public_api_url'     => getenv( 'PEAJE402_PUBLIC_API_URL' ) ?: getenv( 'PEAJE402_API_URL' ),
+	'pocket_topup_cents' => 5000,
+) );
 $res     = $gate->handle( $headers, array(
 	'id' => $p['id'], 'title' => $p['title'], 'url' => $base . $path, 'price_cents' => $p['price'],
 	'summary' => Peaje402_Markdown::summary( $p['html'] ),

@@ -8,3 +8,21 @@
 .peaje402-cards .peaje402-card em{color:#50575e;font-style:normal}
 .peaje402-ok{border-left:4px solid #0a7c4a;max-width:900px}
 .peaje402-warn{color:#8a5a00}
+
+.peaje402-status{max-width:900px}
+.peaje402-status ul{margin:0}
+.peaje402-status li{display:flex;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px solid #f0f0f1}
+.peaje402-status li span{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:50%;text-align:center;font-weight:700;flex:none}
+.peaje402-status li strong{min-width:200px}
+.peaje402-status li em{font-style:normal;color:#50575e}
+.peaje402-st-ok span{background:#0a7c4a;color:#fff}
+.peaje402-st-bad span{background:#b32d2e;color:#fff}
+.peaje402-st-pending span{background:#dba617;color:#1d2327}
+.peaje402-st-muted span{background:#dcdcde;color:#50575e}
+.peaje402-cards .peaje402-money{border-top:4px solid #0a7c4a}
+.peaje402-cards .peaje402-attn{border-top:4px solid #dba617}
+.peaje402-compare{max-width:700px}
+.peaje402-inline{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.peaje402-meta label{line-height:2}
+.peaje402-preview blockquote{margin:6px 0;padding:6px 10px;border-left:3px solid #dcdcde;color:#50575e}
+@media (max-width:782px){.peaje402-status li{flex-wrap:wrap}.peaje402-status li strong{min-width:0}}
